@@ -24,6 +24,23 @@ var city_id: String = "paper"
 var pending_mode: int = -1
 var pending_config: RunConfig = null
 var pending_city: String = ""
+var pending_seed := 0
+var resume_data := {}
+var menu_page := ""
+var puzzle_page := 0
+## 内置解谜结算时可选择复用轨道。仅在两次场景加载之间暂存，不写入档案。
+var pending_puzzle_routes := {}
+const Workshop = preload("res://data/workshop.gd")
+var design: Dictionary = {}
+## 临时进入旧沙盒时保留编辑器里的未保存布局，回到工坊时恢复。
+var draft_before_resume: Dictionary = {}
+var community_id := ""
+var saved_draft := {}
+var author_recorded := false
+var design_slot := 1
+var menu_notice := ""
+var menu_choice := RunConfig.classic()
+var launch_parsed := false
 
 
 func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
@@ -60,37 +77,58 @@ func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
 				official.append(candidate)
 		if not official.is_empty():
 			city_id = official[GameMode.daily_city_index(daily_date, official.size())].id
-	if config.is_tutorial():
+	if config.is_workshop():
+		if design.is_empty() or design.puzzle != config.is_puzzle():
+			design = Workshop.create(city_id, config.is_puzzle())
+		city_id = design.city
+	elif config.is_tutorial() or config.is_puzzle():
 		city_id = CityMaps.default_city_id()
-	city = CityMaps.get_city(city_id)
-	if config.is_daily() and has_node("/root/Save"):
+	city = NetworkCheckpoint.saved_city(resume_data) if not resume_data.is_empty() else CityMaps.get_city(city_id)
+	if config.is_workshop() and design.has("terrain"):
+		city = Workshop.source(design)
+	city_id = city.id
+	if config.is_daily() and is_inside_tree() and has_node("/root/Save"):
 		get_node("/root/Save").mark_daily_attempt(daily_date)
 
-	if p_seed != 0:
+	if config.is_campaign():
+		run_seed = 72031 + preload("res://data/campaigns.gd").CITIES.keys().find(city.id)
+	elif config.is_puzzle():
+		run_seed = 48201 + DispatchPuzzles.IDS.find(config.puzzle_id())
+	elif pending_seed != 0:
+		run_seed = pending_seed
+	elif p_seed != 0:
 		run_seed = p_seed
 	elif config.is_daily():
 		run_seed = GameMode.daily_seed(daily_date)
 	else:
 		run_seed = int(Time.get_unix_time_from_system())
+	pending_seed = 0
 	rng.seed = run_seed
 
 	level = LevelData.new()
 	level.endless = config.endless
-	level.start_lines = city.start_lines
-	level.start_trains = city.start_trains
-	level.start_bridges = city.start_bridges
+	if config.is_workshop():
+		city.configure(level)
+		Workshop.configure(level, design)
+	elif config.is_puzzle():
+		DispatchPuzzles.new(config.puzzle_id()).configure(level)
+	elif not config.is_tutorial():
+		city.configure(level)
 	if config.is_development():
 		# 发展资源：靠送达收入买资源，不发周奖励；是否判负由无尽轴决定
 		level.development_mode = true
-		level.start_coins = 30
-		level.week_seconds = 999999.0
+		level.urban = true
+		level.start_coins = 50 if config.manager else 30
+	if config.is_campaign():
+		preload("res://data/campaigns.gd").configure(level)
 	if config.manager:
-		# 管理开局：40 站、7 线、5 隧道的固定沙盘
+		# 管理开局固定 40 站、7 条线、5 座桥，山区另配 4 条隧道。
 		level.manager_mode = true
 		level.no_station_spawn = true
 		level.start_lines = 7
 		level.start_trains = 7
-		level.start_bridges = 5
+		level.start_bridges = 0 if level.rivers.is_empty() else 5
+		level.start_tunnels = 0 if level.mountain_zones.is_empty() else 4
 		level.max_trains = 7
 		level.station_margin = 150.0
 	if config.is_tutorial():
@@ -110,16 +148,14 @@ func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
 		level.passenger_spawn_end = 999999.0
 		level.week_seconds = 999999.0
 		level.overload_grace = 999999.0
-	level.rivers.clear()
 	if config.is_tutorial():
 		# 教程用一条简单竖向河流，后面用桥跨过去
 		level.rivers.append(CityMaps.editor_band(PackedVector2Array([
 			Vector2(1560, 180), Vector2(1560, 1020),
 		]), 130.0))
-	else:
-		for river in city.rivers:
-			level.rivers.append(river)
 	network = MetroNetwork.new(level)
+	if is_inside_tree() and has_node("/root/Save"):
+		network.set_accessible(bool(get_node("/root/Save").get_setting("accessible_colors", false)))
 	speed = 1.0
 	paused = false
 	pending_mode = -1
@@ -140,6 +176,10 @@ func is_tutorial() -> bool:
 
 func is_manager() -> bool:
 	return config.manager
+
+
+func is_puzzle() -> bool:
+	return config.is_puzzle()
 
 
 func is_development() -> bool:

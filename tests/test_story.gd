@@ -5,6 +5,7 @@ static func run(h: TestHarness) -> void:
 	_test_starting_trio(h)
 	_test_landmarks(h)
 	_test_stages(h)
+	_test_line_width(h)
 	_test_time_rules(h)
 	_test_station_unlock_in_sim(h)
 	_test_passenger_pattern(h)
@@ -61,6 +62,27 @@ static func _add_stations(net: MetroNetwork, count: int, kinds: Array = []) -> v
 		var shape_kind: int = Shape.Kind.CIRCLE if kinds.is_empty() else int(kinds[i % kinds.size()])
 		net.add_station(Vector2(180.0 + float(i % 8) * 190.0,
 			180.0 + float(i / 8) * 170.0), shape_kind)
+
+
+static func _test_line_width(h: TestHarness) -> void:
+	h.section("story/line_width")
+	var level := _make_level()
+	var net := MetroNetwork.new(level)
+	var sim := _make_sim(net, level)
+	_add_stations(net, 3)
+	h.near(LineLayer.width_for_zoom(sim.camera_zoom_target()), 10.0, 0.001, "开局近景减轻线宽")
+	var previous := 20.0
+	var monotonic := true
+	for i in range(4, 61):
+		net.add_station(Vector2(i * 30, 600), Shape.Kind.CIRCLE)
+		var zoom := sim.camera_zoom_target()
+		var width := LineLayer.width_for_zoom(zoom)
+		monotonic = monotonic and width * zoom <= previous + 0.001
+		previous = width * zoom
+		if i in [27, 35, 60]:
+			h.near(width, 12.0, 0.001, "%d 站保持原始线宽" % i)
+	h.check(monotonic, "镜头拉远时屏幕线宽不会反向增大")
+	h.near(LineLayer.width_for_zoom(3.1), 10.0, 0.001, "结束特写线宽不继续缩小")
 
 
 static func _test_landmarks(h: TestHarness) -> void:

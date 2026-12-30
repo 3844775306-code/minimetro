@@ -4,6 +4,7 @@ extends Node2D
 ## 直到这些列车跑完旧线（完成后再切到新线）。
 
 var network: MetroNetwork = null
+var stroke_width := LineLayer.LINE_WIDTH
 
 
 func setup(p_network: MetroNetwork) -> void:
@@ -24,7 +25,7 @@ func _draw() -> void:
 		for train in line.trains:
 			if train.legacy_geometry == null:
 				continue
-			var geometry := train.legacy_geometry
+			var geometry := train.legacy_geometry.track()
 			# 只画"和改后线路不一样"的那一段旧线
 			var key := "%s:%.1f:%.1f" % [
 				str(geometry.get_instance_id()), train.legacy_range_start, train.legacy_range_end,
@@ -35,4 +36,4 @@ func _draw() -> void:
 			var points := geometry.points_between(train.legacy_range_start, train.legacy_range_end)
 			if points.size() < 2:
 				continue
-			draw_polyline(points, Color(line.color, 0.38), 12.0, true)
+			draw_polyline(points, Color(line.color, 0.38), stroke_width, true)

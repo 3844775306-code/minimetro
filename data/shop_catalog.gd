@@ -34,10 +34,10 @@ const ITEMS := [
 	{
 		"id": "bridge",
 		"kind": "bridge",
-		"title_zh": "桥梁 / 隧道",
-		"title_en": "Bridge / Tunnel",
-		"desc_zh": "跨河额度 +1",
-		"desc_en": "One more river crossing",
+		"title_zh": "桥梁",
+		"title_en": "Bridge",
+		"desc_zh": "增加一座桥，可跨越一段连续水面",
+		"desc_en": "Cross one stretch of water",
 		"price": 30,
 	},
 	{
@@ -45,8 +45,8 @@ const ITEMS := [
 		"kind": "interchange",
 		"title_zh": "换乘站",
 		"title_en": "Interchange",
-		"desc_zh": "换乘中心 +1，提升最拥挤站点容量",
-		"desc_en": "One interchange upgrade",
+		"desc_zh": "拖到车站，容量提升至 12",
+		"desc_en": "Drag to a stop for 12 spaces",
 		"price": 55,
 	},
 	{
@@ -58,13 +58,28 @@ const ITEMS := [
 		"desc_en": "High-speed train, 2x top speed",
 		"price": 110,
 	},
+	{
+		"id": "tunnel",
+		"kind": "tunnel",
+		"title_zh": "隧道",
+		"title_en": "Tunnel",
+		"desc_zh": "增加一条隧道，可穿过一段连续山体",
+		"desc_en": "Pass through one mountain ridge",
+		"price": 40,
+	},
 ]
 
 
-static func items() -> Array[Dictionary]:
+static func items(level: LevelData = null) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for source in ITEMS:
 		var entry: Dictionary = source
+		if level != null and level.campaign and entry.id in ["line", "bridge"]:
+			continue
+		if level != null and entry.id == "tunnel" and level.mountain_zones.is_empty():
+			continue
+		if level != null and entry.id == "bridge" and level.rivers.is_empty() and level.start_bridges == 0:
+			continue
 		result.append({
 			"id": String(entry["id"]),
 			"kind": String(entry["kind"]),

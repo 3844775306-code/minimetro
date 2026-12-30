@@ -55,9 +55,18 @@ static func build_adaptive(network: MetroNetwork, level: LevelData, seed_value: 
 			continue
 		var line := network.create_line()
 		for st in chain:
-			line.add_stop(st)
+			var trial := line.stops.duplicate()
+			trial.append(st)
+			var plan := network.plan_route(trial, false, line.bend_flips, network.available_works(line),
+				[trial.size() - 2] if trial.size() > 1 else [], line.detours)
+			if plan.blocked_index < 0:
+				line.set_routing(plan)
+				line.add_stop(st)
+		if line.stops.size() < 2:
+			network.remove_line(line)
 	network.touch()
 	level.start_bridges = maxi(level.start_bridges, network.used_bridges())
+	level.start_tunnels = maxi(level.start_tunnels, network.used_tunnels())
 	level.start_lines = maxi(level.start_lines, 3)
 	level.start_trains = maxi(level.start_trains, 3)
 	level.start_station_count = network.stations.size()

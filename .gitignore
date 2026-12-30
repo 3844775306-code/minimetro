@@ -7,4 +7,22 @@
 *.log
 
 # 导出产物（体积大，不进版本库）
-/build/
+/build/*
+!/build/.gdignore
+
+# Local signing material, per-device settings and development captures
+*.keystore
+*.jks
+*.pfx
+*.p12
+*.idsig
+*.pem
+*.key
+*.dpapi
+.env
+.env.*
+export_credentials.cfg
+/user/
+/真实游戏截图.jpg*
+/node_modules/
+*.tmp

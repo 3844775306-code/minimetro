@@ -4,6 +4,30 @@ extends Resource
 ## M1 起由 Game.start_run() 直接 new() 出默认值；M4 起支持手写河道多边形。
 
 @export var title: String = "纸城 · 手势原型"
+var city_id := "custom"
+## 城市运营参数。自定义地图和教程沿用温和的默认值。
+var demand_scale := 1.0
+var rush_strength := 0.18
+var weekend_scale := 1.0
+var shape_bias := {}
+var mountain_zones: Array[PackedVector2Array] = []
+var restricted_zones: Array[PackedVector2Array] = []
+## 每个禁建多边形对应一条双语说明。索引与 restricted_zones 一致。
+var restrictions: Array = []
+var landmarks: Array = []
+var express_bonus := 1.0
+var start_express := 0
+var line_palette: Array[Color] = []
+var accessible_colors := false
+var mission_id := ""
+var mission_spec := {}
+var sandbox := false
+var campaign := false
+var urban := false
+var ferry := Vector2i(-1, -1)
+var unlimited := false
+var sandbox_flow := 30
+var sandbox_design := {}
 
 @export_group("地图")
 @export var world_size: Vector2 = Vector2(2400, 1200)
@@ -15,12 +39,13 @@ extends Resource
 @export var manager_mode: bool = false
 @export var no_station_spawn: bool = false
 
-@export_group("水域与桥梁")
-## 河道多边形（闭合）。线路每穿过一条河道消耗 1 座桥/隧道。
+@export_group("地形与通行")
+## 同一段连续水面占一座桥，同一段连续山体占一条隧道。
 @export var rivers: Array[PackedVector2Array] = []
 ## 站点离河道边缘至少这么远（避免"贴着河岸没地方画线"）。
 @export var station_water_clearance: float = 36.0
 @export var max_bridges: int = 6
+@export var max_tunnels: int = 6
 
 @export_group("站点生成")
 @export var start_station_count: int = 3
@@ -44,7 +69,7 @@ extends Resource
 }
 
 @export_group("乘客与压力")
-## 乘客生成间隔：从 start 随时间线性降到 end（秒）。
+## 基础客流时间曲线。另叠加站数、城市和通勤时段影响。
 @export var passenger_spawn_start: float = 2.6
 @export var passenger_spawn_end: float = 0.9
 ## 从 start 降到 end 所需的游戏时长（秒）。
@@ -58,6 +83,7 @@ extends Resource
 @export var start_carriages: int = 0
 @export var start_interchanges: int = 1
 @export var start_bridges: int = 2
+@export var start_tunnels: int = 0
 
 @export_group("资源上限与周循环")
 ## 每周时长（游戏小时）。1 现实秒 = 1 游戏小时，所以 168 小时 = 168 秒/周。
@@ -88,6 +114,13 @@ extends Resource
 	Color("#17A2B8"),
 	Color("#E84393"),
 ]
+
+
+func restriction_text(index: int) -> String:
+	if index < 0 or index >= restrictions.size():
+		return Loc.t("保护区", "Protected area")
+	var row: Array = restrictions[index]
+	return Loc.t(row[0], row[1])
 
 
 ## 默认河道：竖着把地图切成左右两半，带轻微弯曲。

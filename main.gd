@@ -12,6 +12,7 @@ extends Node2D
 
 const PAPER_GRAIN := preload("res://art/shaders/paper_grain.gdshader")
 
+var campaign := preload("res://input/campaign_flow.gd").new(self)
 var network: MetroNetwork = null
 var level: LevelData = null
 var simulation: Simulation = null
@@ -28,10 +29,12 @@ var station_layer: StationLayer = null
 var passenger_layer: PassengerLayer = null
 var fx_layer: FxLayer = null
 var editor: LineEditor = null
+var heat_layer := preload("res://view/flow_heat.gd").new()
 var hud: Hud = null
 var camera: Camera2D = null
 var _shot_path := ""
 var _shot_delay := 0.45
+const Milestones := preload("res://sim/milestones.gd")
 var _demo := false
 var _pose := ""
 var _seed := 0
@@ -57,46 +60,99 @@ var _tutorial_station_a: Station = null
 var _tutorial_station_b: Station = null
 var _tutorial_station_c: Station = null
 var _tutorial_upgrade_offered := false
-## 第一次启动：强制取名并完成教程
-var _onboarding_name_pending := false
+var _daily_name_pending := false
+var _result_recorded := false
+var _settings_resume := false
+var _line_resume := false
+var _reports_resume := false
+var _next_auto_save := 60.0
+var _restoring := false
+var _auto_error := false
+var _mix_timer := 0.0
 var _skip_onboarding := false
 var _force_onboarding := false
 ## 打开商店前是否处于暂停；关闭商店后恢复
 var _shop_resume_after_close := false
 
 
+const Gestures := preload("res://input/map_gestures.gd")
+var gestures := Gestures.new()
+var _emulation := true
+
+
+func _exit_tree() -> void:
+	gestures.cancel()
+	Input.emulate_mouse_from_touch = _emulation
+
+
 func _ready() -> void:
-	_parse_args()
-	if _lang_arg != "":
+	_emulation = Input.emulate_mouse_from_touch
+	Input.emulate_mouse_from_touch = false
+	if not Game.launch_parsed:
+		_parse_args()
+		Game.launch_parsed = true
+	if _lang_arg in ["en", "zh"]:
+		if OS.has_feature("web") and Save.get_setting("language", "zh") != _lang_arg:
+			Save.set_setting("language", _lang_arg)
 		Loc.set_language(_lang_arg)
 	_resolve_run()
 	_build_world()
 	_build_ui()
-	var onboarding_needed := _onboarding_required()
+	get_viewport().size_changed.connect(_viewport_changed)
 	if _menu_mode:
+		if not Game.draft_before_resume.is_empty():
+			Game.design = Game.draft_before_resume
+			Game.draft_before_resume = {}
 		hud.menu_cities = CityMaps.all()
 		hud.city_index = CityMaps.index_of(Game.city_id)
+		hud.menu_config = Game.menu_choice.duplicate_config()
+		hud.departures.page = Game.menu_page
+		if Game.menu_page == "community":
+			hud.departures.page = ""
+			Game.design = Game.saved_draft
+			Game.saved_draft = {}
+			hud.community.open(Game.community_id)
+			Game.community_id = ""
+		if Game.menu_page == "campaign":
+			hud.departures.page = ""
+			campaign.select_city()
+		if Game.menu_page == "workshop":
+			_open_workshop()
+		hud.departures.puzzle_page = Game.puzzle_page
+		Game.menu_page = ""
+		hud.departures.reload_slots()
+		_unlock_puzzles()
 		editor.set_process_unhandled_input(false)
 		_refresh_mode_bests()
 		hud.show_mode_menu()
-		if onboarding_needed:
+		if Save.read_only:
+			hud.show_toast(Loc.t("档案版本较新，个人设置和成绩只读，请升级游戏。", "Profile from a newer version. Settings and scores are read-only."))
+			hud.toast_left = 7.0
+		elif Save.recovered:
+			hud.show_toast(Loc.t("主档案损坏，已从备份恢复。", "Recovered your profile from its backup."))
+			hud.toast_left = 5.0
+			Save.recovered = false
+		if not Game.menu_notice.is_empty():
+			hud.show_toast(Game.menu_notice)
+			hud.toast_left = 5.0
+			Game.menu_notice = ""
+		if _pose == "intro" or (not Game.intro_played and _shot_path == "" and _smoke_ticks < 0 and _open_arg.is_empty() and not _skip_onboarding):
 			Game.intro_played = true
-			_begin_onboarding()
-		elif _pose == "intro":
 			hud.start_startup_intro()
-		elif not Game.intro_played and _shot_path == "" and _smoke_ticks < 0:
-			Game.intro_played = true
-			hud.start_startup_intro()
-		if not onboarding_needed:
-			match _open_arg:
-				"daily":
-					_open_daily_leaderboard()
-				"hall":
-					_open_map_hall()
-				"rank":
-					_open_map_leaderboard()
+		match _open_arg:
+			"campaign": campaign.select_city()
+			"daily": _open_daily_leaderboard()
+			"hall": _open_map_hall()
+			"rank": _open_map_leaderboard()
+			"settings": _open_settings()
+			"guide": hud.handbook.open()
+			"news": hud.handbook.open(hud.handbook.NEWS)
+			"puzzles", "cities", "resume": hud.departures.page = _open_arg
 	else:
 		_start_session()
+		if is_inside_tree() and not Game.is_tutorial():
+			editor.construction_committed.connect(_record_build)
+			_record_build()
 	if _smoke_ticks > 0:
 		_run_smoke()
 	if _shot_path != "":
@@ -106,6 +162,13 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	gestures.advance(get_viewport(), delta)
+	if not is_inside_tree():
+		return
+	_mix_timer -= delta
+	if _mix_timer <= 0.0:
+		Audio.follow(simulation, Game.paused or (hud != null and hud.week_modal))
+		_mix_timer = 0.20
 	if hud != null:
 		hud.paused = Game.paused
 		hud.speed = Game.speed
@@ -116,7 +179,8 @@ func _process(delta: float) -> void:
 		hud.coins = 0 if simulation == null else simulation.coins
 		hud.shop_purchase_counts = {} if simulation == null else simulation.shop_purchases.duplicate()
 		hud.week = 1 if simulation == null else simulation.week_index
-		hud.best_score = _best_for_mode()
+		if not hud.game_over:
+			hud.best_score = _best_for_mode()
 		hud.clock_hours = 7.0 if simulation == null else simulation.hour_of_day()
 		hud.is_night = false if simulation == null else simulation.is_night()
 		hud.weekday = "" if simulation == null else simulation.weekday_name()
@@ -133,23 +197,78 @@ func _process(delta: float) -> void:
 			]
 		else:
 			hud.stage_label = ""
+		heat_layer.visible = hud.heatmap and not hud.game_over and not hud.mode_menu and not _ending_focus
+		passenger_layer.show_counts = heat_layer.visible
+		editor.show_counts = heat_layer.visible
+		hud.hover_error = false
 		if editor != null and simulation != null and not hud.mode_menu \
 				and not hud.week_modal and not hud.settings_menu and not hud.game_over:
-			if editor.hover_station != null:
+			if editor.state in [LineEditor.State.DRAFT, LineEditor.State.SEGMENT] and not editor.works_hint.is_empty():
+				# 松开前若底部已在提示同一原因，不再用浮签遮住目标站。
+				hud.hover_landmark = "" if hud.toast_left > 0.0 and hud.toast_text == editor.works_hint else editor.works_hint
+				if not editor.comparison.is_empty() and not editor.works_blocked:
+					hud.hover_landmark = ""
+				hud.hover_error = editor.works_blocked
+				hud.hover_screen = get_viewport().get_canvas_transform() * editor.cursor
+			elif editor.hover_station != null:
 				hud.hover_landmark = Shape.landmark_name(editor.hover_station.shape)
+				if hud.heatmap:
+					hud.hover_landmark = heat_layer.station_label(editor.hover_station)
+				else:
+					var area := simulation.city.area_name(editor.hover_station)
+					if simulation.is_development() and editor.hover_station.district >= 0:
+						if not area.is_empty():
+							area += " · "
+						area += Simulation.Districts.name_for(editor.hover_station.district)
+					if not area.is_empty():
+						hud.hover_landmark += "   ·   " + area
+				var kind := Simulation.Districts.site(level, editor.hover_station.id)
+				if kind > 0:
+					hud.hover_landmark = Simulation.Districts.site_name(kind) + "  ·  " + Simulation.Districts.site_info(kind)
+				if level.campaign:
+					hud.hover_landmark = "#%02d   " % (editor.hover_station.id + 1) + hud.hover_landmark
+				hud.hover_landmark += editor.directed_label(editor.hover_station)
 				hud.hover_screen = get_viewport().get_canvas_transform() * editor.hover_station.pos
+			elif editor.state == LineEditor.State.IDLE:
+				hud.hover_landmark = heat_layer.section_label(editor._line_hit(editor.cursor)) if hud.heatmap else ""
+				if hud.hover_landmark.is_empty():
+					var blocked := network.restricted_at(editor.cursor)
+					if blocked >= 0:
+						hud.hover_landmark = Loc.t("禁建 · %s", "No build · %s") % level.restriction_text(blocked)
+						hud.hover_error = true
+					elif map_view.old_city_peak != 0 and Simulation.CityDynamics.OLD_CITY.has_point(editor.cursor):
+						hud.hover_landmark = Simulation.CityDynamics.protection_notice(map_view.old_city_peak)
+				hud.hover_screen = get_viewport().get_canvas_transform() * editor.cursor
 			else:
 				hud.hover_landmark = ""
 		else:
 			hud.hover_landmark = ""
 		if map_view != null:
+			map_view.old_city_peak = simulation.peak_direction() \
+				if simulation != null and level.city_id == "london" and not hud.mode_menu else 0
 			var strength := 0.0 if simulation == null else Simulation.night_strength(simulation.hour_of_day())
 			map_view.set_night_strength(strength)
+			passenger_layer.set_night_strength(strength)
 		if hud.settings_menu:
 			_sync_settings_values()
 	if simulation != null and not Game.paused:
 		simulation.edit_in_progress = editor != null and editor.is_busy()
 		simulation.advance(delta, Game.speed)
+		if simulation.story != null and simulation.story.status != "":
+			campaign.show()
+		if simulation.elapsed >= _next_auto_save and _can_save():
+			_save_game("auto")
+	elif simulation != null and not simulation.is_over and not editor.is_busy() and not hud.blueprints.active and (Game.is_puzzle() or level.sandbox):
+		# 规划期间只配车并预览预算，不推进关卡时钟、客流和达标计时。
+		simulation.edit_in_progress = false
+		simulation._auto_assign_new_lines()
+		if simulation.mission != null:
+			simulation.mission.refresh(network)
+	if simulation != null and not editor.is_busy() and not simulation.is_over:
+		_record_build()
+	if simulation != null and simulation.milestones.enabled and not editor.is_busy() \
+			and simulation.elapsed - simulation.milestones.last_sample >= 1.0:
+		_check_achievements()
 	if _tutorial != null and _tutorial.active:
 		_tutorial.update()
 	if camera != null and simulation != null:
@@ -166,11 +285,31 @@ func _process(delta: float) -> void:
 				if hud != null:
 					hud.show_game_over(_ending_score, _ending_best, _ending_can_restart)
 		else:
-			var target_zoom := simulation.camera_zoom_target()
-			var next_zoom := lerpf(camera.zoom.x, target_zoom, clampf(delta * 0.9, 0.0, 1.0))
-			camera.zoom = Vector2(next_zoom, next_zoom)
+			# 手动查看局部不改变扩张进度、随机布站范围或存档里的自动镜头倍率。
+			var natural := simulation.current_camera_zoom if simulation.current_camera_zoom > 0.0 else camera.zoom.x
+			var target_zoom := natural if editor != null and editor.is_busy() else simulation.framed_zoom_target()
+			var rate := 3.2 if target_zoom < simulation.camera_zoom_target() else 0.9
+			var next_zoom := lerpf(natural, target_zoom, clampf(delta * rate, 0.0, 1.0))
+			if not Game.is_tutorial():
+				gestures.follow(camera, network, get_viewport_rect().size, next_zoom, editor.is_busy(), delta)
+			else:
+				camera.zoom = Vector2.ONE * next_zoom
+			hud.controls.manual = gestures.manual
+			hud.controls.bend_mode = editor.touch_bends
 			simulation.current_camera_zoom = next_zoom
 			simulation.screen_size = get_viewport_rect().size
+		if editor.focus_id >= 0 and network.line_by_id(editor.focus_id) == null:
+			editor.focus_id = -1
+		hud.controls.focus_id = editor.focus_id
+		var selected := editor.selected_line()
+		line_layer.focus_id = selected.id if selected != null else editor.focus_id
+		if line_layer.focus_id < 0 and not editor.is_busy() and not hud.atlas.active and not hud.game_over:
+			line_layer.focus_id = hud.line_chip_at(hud.get_local_mouse_position())
+		train_layer.focus_id = line_layer.focus_id
+		bridge_layer.focus_id = line_layer.focus_id
+		hud.controls.highlight_id = line_layer.focus_id
+		line_layer.stroke_width = LineLayer.width_for_zoom(camera.zoom.x)
+		legacy_line_layer.stroke_width = line_layer.stroke_width
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +323,8 @@ func _resolve_run() -> void:
 	if _pose in ["menu", "intro"]:
 		direct = false
 	if _force_onboarding:
-		direct = false
+		Game.pending_config = RunConfig.tutorial()
+		direct = true
 	if _city_arg != "":
 		Game.pending_city = _city_arg
 	elif Game.pending_city == "" and not direct and Save != null:
@@ -194,7 +334,8 @@ func _resolve_run() -> void:
 	elif direct:
 		Game.start_run(_seed, _mode_arg)
 	else:
-		# 仅用于展示背景，真正开局在模式菜单选择后 reload
+		# 菜单没有活动对局，不能沿用上一局配置消耗每日机会。
+		Game.pending_config = RunConfig.classic()
 		Game.start_run(_seed)
 		_menu_mode = true
 	network = Game.network
@@ -202,7 +343,7 @@ func _resolve_run() -> void:
 
 
 func _best_for_mode() -> int:
-	if Save == null or Game.is_tutorial():
+	if Save == null or Game.config.is_campaign() or Game.is_tutorial() or Game.is_puzzle() or Game.config.is_sandbox():
 		return 0
 	if Game.is_daily():
 		return Save.daily_best(Game.daily_date)
@@ -226,6 +367,18 @@ func _open_daily_leaderboard() -> void:
 	if hud == null:
 		return
 	_leaderboard_kind = "daily"
+	if not Cloud.is_remote():
+		# 包括未署名、关闭上传的本机成绩。旧云缓存可能仍含开发版的演示数据。
+		var lines: Array[String] = []
+		for date in Cloud.recent_dates(7):
+			var best := Save.daily_best(date)
+			var value := Loc.t("未挑战", "Not played")
+			if best > 0 or Save.daily_attempt_used(date):
+				value = Loc.t("送达 %d 人", "%d delivered") % best
+			lines.append("%s     %s" % [date, value])
+		hud.show_leaderboard(Loc.t("每日挑战记录", "Daily results"),
+			Loc.t("最近 7 天 · 每天 1 次 · 本机记录", "Last 7 days · one run per day · on this device"), lines)
+		return
 	hud.show_leaderboard(Loc.t("每日挑战排行榜", "Daily Challenge Leaderboard"),
 		Loc.t("最近 7 天 · 每名玩家每天只有 1 次机会 · %s",
 			"Last 7 days · one attempt per player per day · %s") % Cloud.remote_status(),
@@ -250,9 +403,11 @@ func _open_map_leaderboard() -> void:
 	for i in configs.size():
 		var config: RunConfig = configs[i]
 		var lines: Array[String] = []
-		var entries := Cloud.best_leaderboard(config.key(), city_id, 3)
-		if entries.is_empty():
-			lines.append("  暂无云榜成绩")
+		var entries: Array[Dictionary] = []
+		if Cloud.is_remote():
+			entries = Cloud.best_leaderboard(config.key(), city_id, 3)
+			if entries.is_empty():
+				lines.append(Loc.t("  暂无云榜成绩", "  No scores uploaded yet"))
 		for j in entries.size():
 			var entry: Dictionary = entries[j]
 			lines.append("  %d. %s   %d" % [j + 1, String(entry.get("name", "?")),
@@ -260,7 +415,7 @@ func _open_map_leaderboard() -> void:
 		var personal := 0
 		if Save != null:
 			personal = Save.map_best(config.key(), city_id)
-		lines.append(Loc.t("  你的最高：%d", "  Your best: %d") % personal)
+		lines.append(Loc.t("  你的最高   %d", "  Your best   %d") % personal)
 		categories.append({
 			"title": config.title(),
 			"metric": config.metric_label(),
@@ -293,21 +448,26 @@ func _on_cloud_updated() -> void:
 		hud.show_map_hall(Cloud.maps(20))
 
 
+func _close_line_dialog() -> void:
+	hud.hide_line_cancel()
+	Game.paused = not _line_resume
+	editor.set_process_unhandled_input(true)
+
+
 func _cancel_line_by_id(line_id: int) -> void:
 	if hud == null or network == null:
 		return
 	var line := network.line_by_id(line_id)
 	if line == null:
-		hud.hide_line_cancel()
+		_close_line_dialog()
 		return
 	if editor != null and editor.is_busy():
 		editor.cancel_gesture()
-	var returned := 0
-	if simulation != null:
-		returned = simulation.cancel_line(line)
-	else:
-		network.remove_line(line)
-	hud.hide_line_cancel()
+	var returned := line.trains.size()
+	if not editor.delete_line(line):
+		_close_line_dialog()
+		return
+	_close_line_dialog()
 	hud.show_toast(Loc.t("已取消线路 · 返还 %d 列车", "Line cancelled · %d trains returned")
 		% returned)
 	Audio.play("click")
@@ -319,14 +479,14 @@ func _download_hall_map(index: int) -> void:
 	var entry: Dictionary = hud.map_hall_entries[index]
 	var map := Cloud.download_map(String(entry.get("id", "")))
 	if map.is_empty():
-		hud.show_toast(Loc.t("下载失败", "Download failed"))
+		hud.show_toast(Loc.t("无法导入地图", "Could not import map"))
 		return
 	if CustomMapStore.save_map(map):
 		CityMaps.reload()
 		hud.menu_cities = CityMaps.all()
 		hud.hide_map_hall()
-		hud.show_toast(Loc.t("已下载地图：%s" % String(map.get("name_zh", "?")),
-			"Downloaded: %s" % String(map.get("name_en", "?"))))
+		hud.show_toast(Loc.t("已导入地图  %s" % String(map.get("name_zh", "?")),
+			"Imported  %s" % String(map.get("name_en", "?"))))
 
 
 func _choose_mode(kind: int) -> void:
@@ -341,10 +501,10 @@ func _choose_config(config: RunConfig) -> void:
 		_open_daily_leaderboard()
 		return
 	if hud != null and not hud.menu_cities.is_empty():
-		var city: CityMap = hud.menu_cities[hud.city_index]
-		Game.pending_city = city.id
+		Game.pending_city = hud.menu_cities[hud.city_index].id
+		Game.menu_choice = hud.menu_config.duplicate_config()
 		if Save != null:
-			Save.set_setting("city", city.id)
+			Save.set_setting("city", Game.pending_city)
 	Game.pending_config = config.duplicate_config()
 	Game.pending_mode = -1
 	get_tree().reload_current_scene()
@@ -364,76 +524,181 @@ func _cycle_city(direction: int) -> void:
 	Audio.play("click")
 
 
-func _record_run_result() -> void:
-	if simulation == null or Save == null or Game.is_tutorial():
+func _unlock_puzzles() -> Array[String]:
+	var best: Dictionary = Save.get_setting("honors", {})
+	var previous := best.duplicate()
+	var earned := Milestones.merge(best, Milestones.puzzle_totals(Save.profile.medal_ratings()))
+	if best != previous:
+		Save.save_profile()
+	return _medal_names(earned, best)
+
+
+func _medal_names(earned: Array[String], best: Dictionary) -> Array[String]:
+	var names: Array[String] = []
+	for id in earned:
+		var rank := Milestones.rank_for(id, best[id])
+		names.append(Milestones.title(id) + " " + Milestones.star_name(rank))
+	return names
+
+
+func _check_achievements(flush := false) -> void:
+	if simulation == null or not simulation.milestones.enabled or _restoring:
 		return
+	var stats := simulation.milestones
+	var values := stats.measure(simulation)
+	var best: Dictionary = Save.get_setting("honors", {})
+	for key in values:
+		if values[key] > best.get(key, 0) and best.get(key, 0) < Milestones.targets(key)[2]:
+			stats.dirty = true
+			break
+	var earned := Milestones.merge(best, values)
+	if not earned.is_empty() and not flush:
+		var names := _medal_names(earned, best)
+		hud.show_toast(Loc.t("达成  ·  ", "Earned  ·  ") + "  /  ".join(names))
+	if stats.dirty and (flush or not earned.is_empty()):
+		stats.dirty = not Save.save_profile()
+
+
+func _record_run_result() -> void:
+	if _result_recorded or simulation == null or Save == null or Game.config.is_campaign() or Game.is_tutorial() or Game.is_puzzle() or Game.config.is_sandbox():
+		return
+	_result_recorded = true
+	_check_achievements(true)
 	var score := Game.score_value(simulation)
+	var evidence := preload("res://data/score_audit.gd").result(simulation, Game.config, Game.city, Game.run_seed, Game.daily_date, score)
 	if Game.is_daily():
 		Save.record_run("daily", score, Game.daily_date)
-		if Cloud != null:
-			Cloud.submit_daily(Game.daily_date, score)
+		if Cloud != null and Save.shares_scores():
+			Cloud.submit_daily(Game.daily_date, score, evidence)
 		return
 	Save.record_run(Game.mode_key, score, "")
 	Save.record_map_run(Game.mode_key, Game.city_id, score)
-	if Cloud != null:
-		Cloud.submit_best(Game.mode_key, Game.city_id, score)
+	if Cloud != null and Save.shares_scores():
+		Cloud.submit_best(Game.mode_key, Game.city_id, score, evidence)
 
 
-func _record_endless_best() -> void:
-	_record_run_result()
-
-
-func _restart() -> void:
-	_record_run_result()
-	if Game.is_daily():
-		Game.pending_config = null
-		Game.pending_mode = -1
-		get_tree().reload_current_scene()
+func _restart(same_seed := false) -> void:
+	if Game.config.is_campaign():
+		campaign.show()
+		hud.campaign.confirm = simulation.story.phase
 		return
+	if Game.is_daily():
+		_back_to_menu()
+		return
+	_record_run_result()
 	Game.pending_config = Game.config.duplicate_config()
 	Game.pending_mode = -1
+	Game.pending_city = Game.city_id
+	if same_seed:
+		Game.pending_seed = Game.run_seed
 	get_tree().reload_current_scene()
 
 
-func _back_to_menu() -> void:
-	if hud != null and hud.tutorial_active and hud.tutorial_forced and not hud.tutorial_complete:
-		hud.show_toast(Loc.t("先完成新手教程", "Finish the tutorial first"))
-		return
+func _cancel_unfinished_edit() -> void:
+	if is_instance_valid(editor) and editor.is_busy():
+		editor.cancel_gesture()
+		if simulation != null:
+			simulation.edit_in_progress = false
+
+
+func _back_to_menu(already_saved := false) -> void:
+	_cancel_unfinished_edit()
+	if not already_saved and _can_save() and not _save_game("auto"):
+		Game.menu_notice = Loc.t("自动保存失败，已保留上次存档。", "Autosave failed. The previous save is intact.")
 	_record_run_result()
+	Game.menu_page = "campaign" if Game.config.is_campaign() else "workshop" if Game.config.is_workshop() else "puzzles" if Game.is_puzzle() else ""
+	if Game.community_id != "":
+		Game.menu_page = "community"
+	if Game.is_puzzle():
+		Game.puzzle_page = maxi(0, DispatchPuzzles.IDS.find(Game.config.puzzle_id())) / 6
 	Game.pending_config = null
 	Game.pending_mode = -1
 	get_tree().reload_current_scene()
 
 
-## 第一次启动必须取名 + 完成新手教程；调试姿态/截图/旧存档不触发。
-func _onboarding_required() -> bool:
-	if _skip_onboarding or Save == null:
+func _can_save() -> bool:
+	return simulation != null and not simulation.is_over \
+		and (level.sandbox or level.campaign or (Game.is_development() and not Game.config.is_special())) and not _demo and _smoke_ticks < 0 and _shot_path.is_empty() \
+		and not _restoring and is_instance_valid(editor) and not editor.is_busy() and not simulation.week_pending
+
+
+func _schedule_save() -> void:
+	if simulation != null:
+		_next_auto_save = simulation.elapsed + float(Save.get_setting("autosave_interval", 60))
+
+
+func _save_game(slot: String) -> bool:
+	if not _can_save():
+		if slot == "manual":
+			hud.show_toast(Loc.t("请先完成线路编辑", "Finish editing before saving"))
 		return false
-	if not _force_onboarding:
-		if _demo or _shot_path != "" or _smoke_ticks >= 0 or _pose != "" or _open_arg != "":
-			return false
-	return Save.needs_player_name() or not Save.tutorial_done()
+	_check_achievements(true)
+	_record_build()
+	var data := NetworkCheckpoint.capture(simulation, Game.config, Game.city, Game.run_seed, Game.speed)
+	var target := Simulation.Campaign.Book.slot(Game.city_id) if level.campaign else "sandbox" if level.sandbox else slot
+	var success := NetworkCheckpoint.write_slot(target, data)
+	if slot == "auto":
+		_schedule_save()
+		if not success and not _auto_error:
+			hud.show_toast(Loc.t("自动存档失败，请检查磁盘空间", "Autosave failed. Check disk space."))
+		_auto_error = not success
+	else:
+		hud.show_toast(Loc.t("已保存当前运营进度", "Service saved") if success else Loc.t("写入失败，已保留旧存档", "Save failed. Previous save kept."))
+	return success
 
 
-func _begin_onboarding() -> void:
-	if Save == null:
+func _load_game(slot: String) -> void:
+	var data := NetworkCheckpoint.load_slot(slot)
+	if data.is_empty():
+		hud.show_toast(Loc.t("存档不可用", "Save unavailable"))
+		hud.departures.reload_slots()
 		return
-	if Save.needs_player_name():
-		_onboarding_name_pending = true
-		Game.paused = true
-		hud.show_name_editor("", true)
-	elif not Save.tutorial_done():
-		call_deferred("_start_onboarding_tutorial")
-
-
-func _start_onboarding_tutorial() -> void:
-	if hud != null:
-		hud.hide_name_editor()
-	Game.paused = false
-	Game.pending_config = RunConfig.tutorial()
-	Game.pending_mode = -1
-	Game.pending_city = Game.city_id
+	Game.resume_data = data
+	Game.pending_config = RunConfig.from_key(data.mode)
+	if Game.pending_config.is_sandbox():
+		Game.draft_before_resume = Game.design
+		Game.design = Game.Workshop.validated(data.design, false)
+	else:
+		Game.menu_choice = Game.pending_config.duplicate_config()
+	Game.pending_seed = data.seed
+	Game.pending_city = data.city
 	get_tree().reload_current_scene()
+
+
+func _viewport_changed() -> void:
+	# 旋转设备后，旧的触点坐标已经失效。不要把松手当作新布局中的一次点击。
+	gestures.cancel()
+	_cancel_unfinished_edit()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and hud != null:
+		# Android 返回键可直接撤销正在进行的多指手势。
+		if gestures.touching():
+			gestures.cancel()
+			_cancel_unfinished_edit()
+			return
+		# Android 的系统返回键与 Esc 共用导航栈。
+		var key := InputEventKey.new()
+		key.keycode = KEY_ESCAPE
+		key.pressed = true
+		Input.parse_input_event(key)
+		var up := key.duplicate() as InputEventKey
+		up.pressed = false
+		Input.parse_input_event(up)
+	if what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT]:
+		if hud != null and simulation != null and not Game.paused and not _demo and not hud.mode_menu \
+				and not simulation.is_over and not hud.tutorial_active and Save.get_setting("pause_on_blur", true):
+			Game.paused = true
+			hud.paused = true
+			hud.show_toast(Loc.t("已暂停，按播放继续。", "Paused. Press Play to resume."))
+		gestures.cancel()
+		_cancel_unfinished_edit()
+	if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_PAUSED]:
+		_cancel_unfinished_edit()
+		_check_achievements(true)
+		if _can_save():
+			_save_game("auto")
 
 
 # ---------------------------------------------------------------------------
@@ -441,12 +706,104 @@ func _start_onboarding_tutorial() -> void:
 # ---------------------------------------------------------------------------
 
 ## 倍速按钮走 _input（早于 _unhandled_input），这样线编辑不会把点击吞掉。
+func _open_atlas() -> void:
+	if simulation == null or editor.is_busy() or hud.tutorial_active:
+		return
+	_record_build()
+	hud.atlas.resume = not Game.paused
+	Game.paused = true
+	editor.set_process_unhandled_input(false)
+	hud.atlas.open(hud.game_over)
+
+
 func _input(event: InputEvent) -> void:
 	if hud == null:
 		return
-	if hud.name_edit_open:
+	var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
+	if touch:
+		hud._mobile_ui = true
+		hud.touch_active = true
+		editor.touch_mode = true
+		get_viewport().set_input_as_handled()
+	var can_navigate := simulation != null and not _ending_focus and not hud.mode_menu and not hud.game_over \
+		and not hud.settings_menu and not hud.week_modal and not hud.tutorial_active and not hud.shop_open \
+		and not hud.reports.active and not hud.atlas.active and not hud.blueprints.active and not hud.room.active and not hud.campaign.active and not hud.community.active and hud.line_cancel_id < 0
+	# 第二指只在方案卡内换走向。触及地图其他位置仍可取消拖线并捏合。
+	if can_navigate and event is InputEventScreenTouch and gestures.second_tap(event) \
+			and editor.state in [LineEditor.State.DRAFT, LineEditor.State.SEGMENT]:
+		var choice := hud.controls.hit(event.position)
+		if choice.begins_with("compare_"):
+			var policy := choice.trim_prefix("compare_").to_int()
+			editor.cycle_strategy(policy - network.strategy)
+			return
+	if gestures.handle(event, get_viewport(), camera, editor, can_navigate, level.world_size):
+		if not touch and is_inside_tree():
+			get_viewport().set_input_as_handled()
 		return
-	if hud.tutorial_active:
+	if event is InputEventMouseButton:
+		editor.touch_mode = event.device == Gestures.TOUCH
+	if hud.handbook.active:
+		get_viewport().set_input_as_handled()
+		var choice: String = hud.handbook.input(event)
+		if choice != "" and hud.mode_menu:
+			if hud.settings_menu:
+				_close_settings()
+			_menu_action(choice)
+		return
+	if hud.community.active:
+		_community_input(event)
+		return
+	if hud.campaign.active:
+		get_viewport().set_input_as_handled()
+		campaign.input(event)
+		return
+	if hud.room.active:
+		get_viewport().set_input_as_handled()
+		if hud.room.input(event):
+			Game.paused = not hud.room.resume
+			hud.paused = Game.paused
+			editor.set_process_unhandled_input(true)
+		return
+	if hud.blueprints.active:
+		get_viewport().set_input_as_handled()
+		var result := hud.blueprints.input(event)
+		if not result.is_empty():
+			Game.paused = not hud.blueprints.resume
+			hud.paused = Game.paused
+			editor.set_process_unhandled_input(true)
+			if result == "build":
+				hud.show_toast(Loc.t("已应用路网蓝图", "Network plan applied"))
+		return
+	if hud.atlas.active:
+		get_viewport().set_input_as_handled()
+		if hud.atlas.input(event):
+			if hud.atlas.shared:
+				hud.community.active = true
+				return
+			Game.paused = not hud.atlas.resume or hud.game_over
+			editor.set_process_unhandled_input(not hud.game_over)
+		return
+	if hud.reports.active:
+		get_viewport().set_input_as_handled()
+		_handle_report_input(event)
+		return
+	if hud.name_edit_open:
+		var action := ""
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			action = "cancel"
+		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			action = hud.dialogs.hit(event.position)
+		if not action.is_empty():
+			get_viewport().set_input_as_handled()
+			if action == "accept":
+				hud._on_name_edit_submitted(hud.name_edit.text)
+			else:
+				hud.hide_name_editor()
+				_daily_name_pending = false
+				if action == "local":
+					_choose_config(RunConfig.daily())
+		return
+	if hud.tutorial_active and not hud.settings_menu and not hud.week_modal:
 		if event is InputEventMouseButton and event.pressed \
 				and event.button_index == MOUSE_BUTTON_LEFT:
 			var tutorial_pos: Vector2 = (event as InputEventMouseButton).position
@@ -469,18 +826,53 @@ func _input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed \
 				and event.button_index == MOUSE_BUTTON_LEFT:
 			var pos: Vector2 = (event as InputEventMouseButton).position
-			if hud.line_cancel_at(pos):
+			if hud.dialogs.hit(pos) == "focus":
+				editor.focus_id = hud.line_cancel_id
+				_close_line_dialog()
+			elif hud.line_cancel_at(pos):
 				_cancel_line_by_id(hud.line_cancel_id)
 			else:
-				hud.hide_line_cancel()
+				_close_line_dialog()
 			get_viewport().set_input_as_handled()
 		return
-	if hud.mode_menu or hud.settings_menu or hud.week_modal or hud.game_over:
+	if hud.mode_menu or hud.settings_menu or hud.week_modal or hud.game_over or hud.shop_open or _ending_focus:
+		return
+	if not hud.tutorial_active and editor.state in [LineEditor.State.DRAFT, LineEditor.State.SEGMENT]:
+		var tab: bool = event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB
+		var wheel: bool = event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]
+		if tab or wheel:
+			editor.cycle_strategy(-1 if (wheel and event.button_index == MOUSE_BUTTON_WHEEL_UP) or (tab and event.shift_pressed) else 1)
+			get_viewport().set_input_as_handled()
+			return
+	if level.sandbox and not editor.is_busy() and _sandbox_input(event):
+		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		# HUD 在 CanvasLayer 里，必须用屏幕坐标命中；世界拖拽才用世界坐标
 		var pos: Vector2 = (event as InputEventMouseButton).position
 		var ghost_ui := hud.ui_ghost_at(pos)
+		var action := "" if ghost_ui else hud.controls.hit(pos)
+		if action in ["zoom_reset", "undo", "redo", "bends", "unfocus", "atlas", "reports", "heatmap", "dismiss", "dispatch", "line_page", "bridges", "tunnels", "blueprint", "watch", "unpin", "campaign", "timetable"]:
+			get_viewport().set_input_as_handled()
+			match action:
+				"campaign": campaign.show()
+				"timetable": _open_reports(true)
+				"zoom_reset": gestures.reset(camera, level.world_size, simulation.current_camera_zoom)
+				"undo": editor.undo()
+				"redo": editor.redo()
+				"bends": editor.touch_bends = not editor.touch_bends
+				"unfocus": editor.focus_id = -1
+				"atlas": _open_atlas()
+				"reports": _open_reports()
+				"heatmap": hud.heatmap = not hud.heatmap
+				"dismiss": hud.controls.tips.hidden = true
+				"dispatch": Game.paused = false
+				"line_page": hud.controls.line_page = (hud.controls.line_page + 1) % maxi(1, ceili(hud.controls.display_lines(simulation) / float(hud.controls.PAGE)))
+				"blueprint", "bridges", "tunnels": _open_blueprints()
+				"watch": _open_room(hud.controls.watch.rider)
+				"unpin": hud.controls.watch.set_rider(null)
+			Audio.play("click")
+			return
 		# 发展模式左下角商店入口
 		if hud.development_mode and not ghost_ui and hud.shop_button_at(pos):
 			_open_shop()
@@ -490,6 +882,9 @@ func _input(event: InputEvent) -> void:
 		# 左上角线路颜色条：点开"取消整条线路"的叉按钮
 		var chip_line_id := -1 if ghost_ui else hud.line_chip_at(pos)
 		if chip_line_id >= 0:
+			_line_resume = not Game.paused
+			Game.paused = true
+			editor.set_process_unhandled_input(false)
 			hud.show_line_cancel(chip_line_id)
 			Audio.play("click")
 			get_viewport().set_input_as_handled()
@@ -503,10 +898,12 @@ func _input(event: InputEvent) -> void:
 				"express": count = simulation.inventory_high_speed
 				"carriage": count = simulation.inventory_carriages
 				"interchange": count = simulation.inventory_interchanges
-			if count > 0 and editor.begin_stock_drag(stock, get_global_mouse_position()):
+			if count > 0 and editor.begin_stock_drag(stock, get_canvas_transform().affine_inverse() * pos):
 				Audio.play("click")
-				get_viewport().set_input_as_handled()
-				return
+			elif count == 0:
+				hud.show_toast(Loc.t("库存不足，可在商店补充", "Out of stock. Visit the shop.") if Game.is_development() else Loc.t("这项资源已用完", "Out of stock"))
+			get_viewport().set_input_as_handled()
+			return
 		var speed := 0 if ghost_ui else hud.speed_button_at(pos)
 		if speed > 0:
 			Game.speed = float(speed)
@@ -525,11 +922,47 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
+func _sandbox_input(event: InputEvent) -> bool:
+	var ui = hud.controls
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_B or (event.keycode == KEY_ESCAPE and ui.placing):
+			ui.placing = not ui.placing
+			return true
+	if not event is InputEventMouseButton or not event.pressed:
+		return false
+	if event.button_index == MOUSE_BUTTON_RIGHT and ui.placing:
+		ui.placing = false
+		return true
+	if event.button_index != MOUSE_BUTTON_LEFT:
+		return false
+	var action: String = ui.hit(event.position)
+	if action == "build":
+		ui.placing = not ui.placing
+		return true
+	if not ui.placing:
+		return false
+	if action.begins_with("build_"):
+		ui.build_shape = int(action.trim_prefix("build_"))
+		return true
+	if action != "" or hud.stock_icon_at(event.position) != "" or hud.line_chip_at(event.position) >= 0:
+		ui.placing = false
+		return false
+	var pt: Vector2 = (get_canvas_transform().affine_inverse() * event.position).round()
+	var stops := []
+	for st in network.stations:
+		stops.append([st.pos.x, st.pos.y])
+	var reason := Game.Workshop.site_error(network, stops, pt)
+	if not reason.is_empty():
+		hud.show_toast(Loc.t("请靠近地图中央设站", "Place closer to the map center") if not Game.Workshop.AREA.has_point(pt) else reason)
+	else:
+		network.add_station(pt, ui.build_shape).opened_at = simulation.elapsed
+	return true
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if hud != null and hud.community.active:
+		return
 	if hud != null and hud.name_edit_open:
-		if event is InputEventKey and event.pressed and not event.echo \
-				and event.keycode == KEY_ESCAPE and not hud.name_edit_required:
-			hud.hide_name_editor()
 		return
 	if hud != null and hud.startup_intro_active:
 		# 动画期间吞掉输入；任意点击/按键跳过，避免误触后面的模式卡
@@ -541,10 +974,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if hud != null and hud.line_cancel_id >= 0:
 		if event is InputEventKey and event.pressed and not event.echo \
 				and event.keycode == KEY_ESCAPE:
-			hud.hide_line_cancel()
+			_close_line_dialog()
 		return
 	if hud != null and hud.tutorial_active:
-		# 教程期间只允许周奖励和设置；不能用 M / 设置菜单绕过强制教程
+		# 教程期间由引导和设置接管输入。
 		if hud.week_modal:
 			_handle_week_input(event)
 		elif hud.settings_menu:
@@ -554,7 +987,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_handle_shop_input(event)
 		return
 	if hud != null and hud.development_mode and not hud.mode_menu \
-			and not hud.settings_menu and not hud.week_modal and not hud.game_over \
+			and not hud.settings_menu and not hud.week_modal and not hud.game_over and not _ending_focus \
 			and event is InputEventKey and event.pressed and not event.echo \
 			and event.keycode == KEY_B:
 		_open_shop()
@@ -590,37 +1023,73 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif hud.map_hall_back_at(pos):
 				hud.hide_map_hall()
 		return
-	if hud != null and hud.mode_menu:
-		_handle_mode_menu_input(event)
-		return
 	if hud != null and hud.settings_menu:
 		_handle_settings_input(event)
+		return
+	if hud != null and hud.mode_menu:
+		_handle_mode_menu_input(event)
 		return
 	if hud != null and hud.week_modal:
 		_handle_week_input(event)
 		return
 	if hud != null and hud.game_over:
-		if event is InputEventMouseButton and event.pressed \
-				and event.button_index == MOUSE_BUTTON_LEFT:
-			var pos: Vector2 = (event as InputEventMouseButton).position
-			if hud.game_over_restart_at(pos):
-				_restart()
-				return
-			if hud.game_over_menu_at(pos):
-				_back_to_menu()
-				return
-		if event is InputEventKey and event.pressed and not event.echo:
+		var action := ""
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			action = hud.dialogs.hit(event.position)
+		elif event is InputEventKey and event.pressed and not event.echo:
 			match event.keycode:
-				KEY_R:
-					_restart()
-				KEY_M:
-					_back_to_menu()
+				KEY_G: action = "atlas"
+				KEY_R: action = "retry"
+				KEY_B:
+					if hud.dialogs.hits.has("reuse"):
+						action = "reuse"
+				KEY_M, KEY_ESCAPE: action = "menu"
+				KEY_ENTER, KEY_KP_ENTER:
+					if hud.dialogs.hits.has("next"):
+						action = "next"
+		match action:
+			"atlas": _open_atlas()
+			"share_puzzle": hud.community.certify(Game.design)
+			"reuse":
+				Game.pending_puzzle_routes = editor.puzzle_routes()
+				_restart(true)
+			"new", "retry": _restart(action == "retry")
+			"menu": _back_to_menu()
+			"next":
+				var index := DispatchPuzzles.IDS.find(Game.config.puzzle_id()) + 1
+				if index < DispatchPuzzles.IDS.size():
+					_choose_config(RunConfig.from_key("puzzle_" + DispatchPuzzles.IDS[index]))
 		return
-	if not (event is InputEventKey):
+	if _ending_focus or not (event is InputEventKey):
 		return
 	if not event.pressed or event.echo:
 		return
 	match event.keycode:
+		KEY_C:
+			if level.campaign:
+				campaign.show()
+		KEY_F1:
+			_open_settings()
+			hud.handbook.open()
+		KEY_HOME:
+			gestures.reset(camera, level.world_size, simulation.current_camera_zoom)
+		KEY_G:
+			_open_atlas()
+		KEY_D:
+			_open_room()
+		KEY_P:
+			_open_blueprints()
+		KEY_Q:
+			if simulation.mission != null and simulation.mission.id in DispatchPuzzles.IDS:
+				_open_reports(true)
+		KEY_I:
+			_open_reports()
+		KEY_H:
+			if not hud.tutorial_active:
+				hud.heatmap = not hud.heatmap
+		KEY_S:
+			if event.ctrl_pressed and (Game.is_development() or level.sandbox):
+				_save_game("manual")
 		KEY_SPACE:
 			Game.paused = not Game.paused
 		KEY_1:
@@ -635,85 +1104,152 @@ func _unhandled_input(event: InputEvent) -> void:
 			_back_to_menu()
 
 
+func _community_input(event: InputEvent) -> void:
+	var panel := hud.community
+	if panel.field != null and panel.field.visible:
+		# 输入法和粘贴按键交给 LineEdit，菜单快捷键仍被模态页拦截。
+		if event is InputEventKey and event.keycode != KEY_ESCAPE:
+			return
+		if event is InputEventMouseButton and panel.field.get_global_rect().has_point(event.position):
+			return
+	get_viewport().set_input_as_handled()
+	match panel.input(event):
+		"create":
+			_open_workshop(true)
+		"edit":
+			Game.design = panel.current.design.duplicate(true)
+			panel.active = false
+			hud.departures.studio = null
+			_open_workshop(true)
+		"puzzle":
+			Game.saved_draft = Game.design.duplicate(true)
+			Game.design = panel.current.design.duplicate(true)
+			Game.community_id = panel.current.id
+			panel.active = false
+			_choose_config(RunConfig.from_key("puzzle_workshop"))
+		"replay":
+			panel.active = false
+			hud.atlas.open_shared(panel.current)
+
+
+func _open_workshop(for_puzzle := false) -> void:
+	hud.departures.page = "workshop"
+	if hud.departures.studio == null:
+		hud.departures.studio = preload("res://ui/workbench.gd").new(hud)
+	hud.departures.studio.open(hud.menu_cities[hud.city_index].id, for_puzzle)
+
+
 func _handle_mode_menu_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_1:
-				hud.menu_config.base = "classic"
-				_refresh_mode_bests()
-			KEY_2:
-				hud.menu_config.base = "development"
-				_refresh_mode_bests()
-			KEY_3:
-				hud.menu_config.endless = false
-				_refresh_mode_bests()
-			KEY_4:
-				hud.menu_config.endless = true
-				_refresh_mode_bests()
-			KEY_5:
-				hud.menu_config.manager = false
-				_refresh_mode_bests()
-			KEY_6:
-				hud.menu_config.manager = true
-				_refresh_mode_bests()
-			KEY_ENTER, KEY_KP_ENTER:
-				_start_menu_config()
-			KEY_T:
-				_choose_config(RunConfig.tutorial())
-			KEY_E:
-				_open_map_editor()
-			KEY_D:
-				_open_daily_leaderboard()
-			KEY_H:
-				_open_map_hall()
-			KEY_L:
-				_open_map_leaderboard()
-			KEY_LEFT:
-				_cycle_city(-1)
-			KEY_RIGHT:
-				_cycle_city(1)
+	var action := ""
+	if hud.departures.page == "workshop":
+		get_viewport().set_input_as_handled()
+		action = hud.departures.studio.input(event)
+		if action != "":
+			_menu_action(action)
 		return
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		var pos: Vector2 = (event as InputEventMouseButton).position
-		if hud.editor_button_at(pos):
-			_open_map_editor()
-			return
-		if hud.daily_board_button_at(pos):
-			_open_daily_leaderboard()
-			return
-		if hud.map_hall_button_at(pos):
-			_open_map_hall()
-			return
-		if hud.map_rank_button_at(pos):
-			_open_map_leaderboard()
-			return
-		var base_index := hud.menu_base_at(pos)
-		if base_index >= 0:
-			hud.menu_config.base = "classic" if base_index == 0 else "development"
+	if event is InputEventKey and event.pressed and not event.echo:
+		if hud.departures.page != "":
+			if event.keycode == KEY_ESCAPE:
+				action = "back"
+			elif hud.departures.page == "puzzles" and event.keycode in range(KEY_1, KEY_6 + 1):
+				var index: int = hud.departures.puzzle_page * 6 + event.keycode - KEY_1
+				if index < DispatchPuzzles.IDS.size():
+					action = DispatchPuzzles.IDS[index]
+			elif hud.departures.page == "puzzles" and event.keycode == KEY_TAB and hud.departures.has_old_records():
+				action = "toggle_records"
+			elif hud.departures.page == "puzzles" and event.keycode in [KEY_LEFT, KEY_RIGHT]:
+				action = "puzzles_prev" if event.keycode == KEY_LEFT else "puzzles_next"
+		elif event.keycode in range(KEY_1, KEY_6 + 1):
+			action = "option_%d" % (event.keycode - KEY_1)
+		else:
+			match event.keycode:
+				KEY_ENTER, KEY_KP_ENTER: action = "start"
+				KEY_T: action = "tutorial"
+				KEY_F1: action = "guide"
+				KEY_E: action = "editor"
+				KEY_D: action = "daily_rank"
+				KEY_H: action = "hall"
+				KEY_L: action = "map_rank"
+				KEY_LEFT: action = "prev"
+				KEY_RIGHT: action = "next"
+				KEY_C: action = "campaign"
+				KEY_W: action = "community"
+				KEY_P: action = "puzzles"
+				KEY_F: action = "workshop"
+				KEY_A: action = "honors"
+				KEY_ESCAPE: action = "settings"
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		action = hud.departures.hit(event.position)
+	if action == "":
+		return
+	get_viewport().set_input_as_handled()
+	_menu_action(action)
+
+
+func _menu_action(action: String) -> void:
+	hud.departures.hits.clear()
+	if action not in ["prev", "next"]:
+		Audio.play("click")
+	match action:
+		"campaign": campaign.select_city()
+		"community": hud.community.open()
+		"guide": hud.handbook.open()
+		"share_puzzle": hud.community.certify(Game.design)
+		"back": hud.departures.page = ""
+		"puzzles", "resume":
+			hud.departures.legacy_records = false
+			hud.departures.page = action
+		"toggle_records": hud.departures.legacy_records = not hud.departures.legacy_records
+		"workshop", "builder": _open_workshop(action == "builder")
+		"honors", "awards", "challenges":
+			hud.departures.page = "honors"
+			hud.departures.city_goals = action == "challenges"
+		"sandbox", "puzzle_workshop": _choose_config(RunConfig.from_key(action))
+		"load_sandbox": _load_game("sandbox")
+		"load_auto", "load_manual": _load_game(action.trim_prefix("load_"))
+		"cities", "city_title", "choose_city":
+			hud.departures.page = "cities"
+			hud.departures.city_page = hud.city_index / 12
+		"puzzles_prev", "puzzles_next":
+			hud.departures.puzzle_page = posmod(hud.departures.puzzle_page + (1 if action == "puzzles_next" else -1), ceili(DispatchPuzzles.IDS.size() / 6.0))
+		"cities_prev", "cities_next":
+			hud.departures.city_page = posmod(hud.departures.city_page + (1 if action == "cities_next" else -1), ceili(hud.menu_cities.size() / 12.0))
+		"prev": _cycle_city(-1)
+		"next": _cycle_city(1)
+		"terrain_toggle": hud.departures.preview_routes = not hud.departures.preview_routes
+		"start": _start_menu_config()
+		"settings": _open_settings()
+		"editor": _open_map_editor()
+		"hall": _open_map_hall()
+		"daily_rank": _open_daily_leaderboard()
+		"map_rank": _open_map_leaderboard()
+		"tutorial": _choose_config(RunConfig.tutorial())
+		"daily":
+			if Save.get_setting("submit_scores", true) and Save.needs_player_name() and not Save.daily_attempt_used(GameMode.today()):
+				_daily_name_pending = true
+				hud.show_name_editor("", true)
+			else:
+				_choose_config(RunConfig.daily())
+		_:
+			if action in DispatchPuzzles.IDS:
+				_choose_config(RunConfig.from_key("puzzle_" + action))
+			elif action.begins_with("challenge_"):
+				hud.city_index = CityMaps.index_of(action.trim_prefix("challenge_"))
+				hud.departures.page = ""
+				_refresh_mode_bests()
+				hud.show_toast(Loc.t("已选该城市，任选常规模式发车", "City selected. Start with any regular mode."))
+			elif action.begins_with("city_"):
+				hud.city_index = int(action.trim_prefix("city_"))
+				hud.departures.page = ""
+			elif action.begins_with("option_"):
+				match int(action.trim_prefix("option_")):
+					0: hud.menu_config.base = "classic"
+					1: hud.menu_config.base = "development"
+					2: hud.menu_config.endless = false
+					3: hud.menu_config.endless = true
+					4: hud.menu_config.manager = false
+					5: hud.menu_config.manager = true
 			_refresh_mode_bests()
-			return
-		var endless_index := hud.menu_endless_at(pos)
-		if endless_index >= 0:
-			hud.menu_config.endless = endless_index == 1
-			_refresh_mode_bests()
-			return
-		var manager_index := hud.menu_manager_at(pos)
-		if manager_index >= 0:
-			hud.menu_config.manager = manager_index == 1
-			_refresh_mode_bests()
-			return
-		if hud.menu_start_at(pos):
-			_start_menu_config()
-			return
-		if hud.daily_card_at(pos):
-			_choose_config(RunConfig.daily())
-			return
-		if hud.tutorial_card_at(pos):
-			_choose_config(RunConfig.tutorial())
-			return
-		var direction := hud.city_arrow_at(pos)
-		if direction != 0:
-			_cycle_city(direction)
 
 
 func _open_settings() -> void:
@@ -721,6 +1257,8 @@ func _open_settings() -> void:
 		return
 	if hud.name_edit_open:
 		hud.hide_name_editor()
+	_cancel_unfinished_edit()
+	_settings_resume = not Game.paused
 	Game.paused = true
 	hud.show_settings()
 	_sync_settings_values()
@@ -728,11 +1266,89 @@ func _open_settings() -> void:
 		editor.set_process_unhandled_input(false)
 
 
+func _open_room(passenger: Passenger = null) -> void:
+	if simulation == null or not simulation.is_development() or simulation.is_over or editor.is_busy() or hud.tutorial_active:
+		return
+	var running := not Game.paused
+	var selected := network.line_by_id(editor.focus_id)
+	var station := editor.hover_station
+	if hud.reports.active:
+		running = _reports_resume
+		selected = hud.reports.managed
+		station = hud.reports.selected
+		hud.reports.close()
+	hud.room.open(simulation, running, selected, passenger, station)
+	Game.paused = true
+	hud.paused = true
+	editor.set_process_unhandled_input(false)
+
+
+func _open_blueprints() -> void:
+	if simulation == null or simulation.is_over or editor.is_busy() or hud.tutorial_active:
+		return
+	hud.blueprints.open(editor, not Game.paused)
+	Game.paused = true
+	hud.paused = true
+	editor.set_process_unhandled_input(false)
+
+
+func _open_reports(timetable := false) -> void:
+	if simulation == null or simulation.is_over or editor.is_busy() or hud.tutorial_active:
+		return
+	_reports_resume = not Game.paused
+	Game.paused = true
+	hud.paused = true
+	hud.reports.open(simulation, editor.hover_station)
+	if timetable:
+		hud.reports.show_mission()
+	editor.set_process_unhandled_input(false)
+
+
+func _handle_report_input(event: InputEvent) -> void:
+	var action := ""
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_D: action = "room"
+			KEY_I, KEY_ESCAPE: action = "close"
+			KEY_Q:
+				if hud.reports.tab == 5:
+					action = "close"
+				else:
+					hud.reports.show_mission()
+			KEY_1: hud.reports.tab = 0
+			KEY_2: hud.reports.tab = 1
+			KEY_3:
+				if Game.is_development():
+					hud.reports.tab = 2
+			KEY_4:
+				if Game.is_development():
+					hud.reports.tab = 3
+			KEY_5:
+				if simulation.milestones.enabled:
+					hud.reports.tab = 4
+			KEY_LEFT: hud.reports.cycle(1 if hud.reports.tab == 2 else -1)
+			KEY_RIGHT: hud.reports.cycle(-1 if hud.reports.tab == 2 else 1)
+			KEY_S:
+				if event.ctrl_pressed and (Game.is_development() or level.sandbox):
+					action = "save"
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		action = hud.reports.click(event.position)
+	match action:
+		"save": _save_game("manual")
+		"room": _open_room()
+		"close":
+			hud.reports.close()
+			Game.paused = not _reports_resume
+			hud.paused = Game.paused
+			editor.set_process_unhandled_input(true)
+
+
 func _open_shop() -> void:
 	if hud == null or simulation == null or not Game.is_development():
 		return
 	if hud.mode_menu or hud.settings_menu or hud.week_modal or hud.game_over:
 		return
+	_cancel_unfinished_edit()
 	_shop_resume_after_close = not Game.paused
 	Game.paused = true
 	hud.paused = true
@@ -782,8 +1398,8 @@ func _close_settings() -> void:
 		return
 	hud.hide_name_editor()
 	hud.hide_settings()
-	Game.paused = hud.game_over
-	if editor != null:
+	Game.paused = not _settings_resume or hud.game_over
+	if editor != null and not hud.mode_menu and not hud.game_over:
 		editor.set_process_unhandled_input(true)
 
 
@@ -796,7 +1412,15 @@ func _sync_settings_values() -> void:
 		"fullscreen": bool(Save.get_setting("fullscreen", false)),
 		"language": String(Save.get_setting("language", "zh")),
 		"player_name": String(Save.get_setting("player_name", "玩家")),
+		"adaptive_music": bool(Save.get_setting("adaptive_music", true)),
+		"show_tips": bool(Save.get_setting("show_tips", true)),
+		"city_events": bool(Save.get_setting("city_events", true)),
+		"accessible_colors": bool(Save.get_setting("accessible_colors", false)),
 		"station_remove_time": float(Save.get_setting("station_remove_time", 0.8)),
+		"font_step": int(Save.get_setting("font_step", 0)),
+		"autosave_interval": int(Save.get_setting("autosave_interval", 60)),
+		"pause_on_blur": bool(Save.get_setting("pause_on_blur", true)),
+		"submit_scores": bool(Save.get_setting("submit_scores", true)),
 	}
 
 
@@ -806,56 +1430,39 @@ func _apply_editor_settings() -> void:
 
 
 func _on_player_name_submitted(player_name: String) -> void:
-	var was_required := _onboarding_name_pending
-	_onboarding_name_pending = false
+	if hud.naming_design:
+		hud.departures.studio.rename(player_name)
+		hud.naming_design = false
+		return
 	if Save != null:
 		Save.mark_player_name(player_name)
 	_sync_settings_values()
-	if was_required:
-		if Save != null and not Save.tutorial_done():
-			call_deferred("_start_onboarding_tutorial")
-		else:
-			Game.paused = false
-			hud.hide_name_editor()
+	if _daily_name_pending:
+		_daily_name_pending = false
+		_choose_config(RunConfig.daily())
 
 
 func _handle_settings_input(event: InputEvent) -> void:
-	if hud != null and hud.name_edit_open:
-		if event is InputEventKey and event.pressed and not event.echo \
-				and event.keycode == KEY_ESCAPE:
-			hud.hide_name_editor()
-		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		var pos: Vector2 = (event as InputEventMouseButton).position
-		var vp := get_viewport_rect().size
-		var row_width := 820.0
-		var step := 80.0
-		var start_x := (vp.x - row_width) * 0.5
-		var start_y := vp.y * 0.5 - 360.0
-		var index := int(floor((pos.y - start_y) / step))
-		if index >= 0 and index < hud.settings_row_count():
-			var row := Rect2(start_x, start_y + float(index) * step, row_width, 72.0)
-			if row.has_point(pos):
-				var minus_row := hud.settings_minus_at(pos)
-				if minus_row >= 0:
-					hud.settings_index = minus_row
-					_adjust_setting(minus_row, -1)
-					return
-				var plus_row := hud.settings_plus_at(pos)
-				if plus_row >= 0:
-					hud.settings_index = plus_row
-					_adjust_setting(plus_row, 1)
-					return
-				hud.settings_index = index
-				if index in [0, 3, 4, 5, 6, 7, 8]:
-					_activate_setting(index)
-				else:
-					_adjust_setting(index, 1)
+		var action := hud.dialogs.hit(event.position)
+		if action == "page":
+			_flip_settings()
+			return
+		if action.is_empty() or not action.contains("_"):
+			return
+		var index := int(action.get_slice("_", 1))
+		hud.settings_index = index
+		if action.begins_with("row_"):
+			_activate_setting(index)
+		else:
+			_adjust_setting(index, -1 if action.begins_with("less_") else 1)
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var rows := hud.settings_row_count()
 	match event.keycode:
+		KEY_TAB: _flip_settings()
+		KEY_F1: hud.handbook.open()
 		KEY_UP:
 			hud.settings_index = (hud.settings_index - 1 + rows) % rows
 		KEY_DOWN:
@@ -867,11 +1474,40 @@ func _handle_settings_input(event: InputEvent) -> void:
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			_activate_setting(hud.settings_index)
 		KEY_ESCAPE:
-			_close_settings()
+			if hud.preferences:
+				_flip_settings()
+			else:
+				_close_settings()
+
+
+func _flip_settings() -> void:
+	hud.preferences = not hud.preferences
+	hud.settings_index = 0
+	hud.dialogs.hits.clear()
+
+
+func _preference(index: int, direction: int) -> void:
+	match index:
+		1:
+			var step := int(Save.get_setting("font_step")) + direction
+			Save.set_setting("font_step", clampi(step, 0, Profile.FONT_SCALES.size() - 1))
+		2, 4:
+			var key := "pause_on_blur" if index == 2 else "submit_scores"
+			Save.set_setting(key, not Save.get_setting(key))
+		3:
+			var i := Profile.INTERVALS.find(Save.get_setting("autosave_interval"))
+			Save.set_setting("autosave_interval", Profile.INTERVALS[clampi(i+direction, 0, Profile.INTERVALS.size()-1)])
+			_schedule_save()
+		5, 6:
+			hud.handbook.open(0 if index == 5 else hud.handbook.NEWS)
+	_sync_settings_values()
 
 
 func _adjust_setting(index: int, direction: int) -> void:
 	if Save == null:
+		return
+	if hud.preferences:
+		_preference(index, direction)
 		return
 	match index:
 		1:
@@ -889,32 +1525,43 @@ func _adjust_setting(index: int, direction: int) -> void:
 				float(Save.get_setting("station_remove_time", 0.8)) + 0.1 * direction, 0.4, 2.0)
 			Save.set_setting("station_remove_time", remove_time)
 			_apply_editor_settings()
+		7, 8, 9, 10:
+			var key: String = ["accessible_colors", "adaptive_music", "show_tips", "city_events"][index - 7]
+			Save.set_setting(key, not bool(hud.settings_values[key]))
+			if index == 7:
+				network.set_accessible(bool(Save.get_setting(key)))
+			elif index == 9:
+				hud.controls.show_tips = bool(Save.get_setting(key))
+				hud.controls.tips.hidden = false
+			elif index == 10 and simulation != null:
+				_apply_city_events()
 	_sync_settings_values()
 
 
+func _apply_city_events() -> void:
+	if level.campaign:
+		simulation.city.events.configure(true, network, simulation.elapsed)
+		return
+	var enabled := not Game.config.is_special() and bool(Save.get_setting("city_events", true))
+	simulation.city.events.configure(enabled, network, simulation.elapsed)
+
+
 func _activate_setting(index: int) -> void:
+	if hud.preferences and index != 0:
+		_preference(index, 1)
+		return
 	match index:
-		0:
-			_close_settings()
-		3:
-			Save.set_setting("fullscreen", not bool(Save.get_setting("fullscreen", false)))
-		4:
-			_toggle_language()
-		5:
-			_adjust_setting(5, 1)
-		6:
-			hud.show_name_editor(String(Save.get_setting("player_name", "玩家")))
-		7:
+		0: _close_settings()
+		1, 2, 3, 4, 5, 7, 8, 9, 10: _adjust_setting(index, 1)
+		6: hud.show_name_editor("" if Save.needs_player_name() else Save.player_name())
+		11:
 			_close_settings()
 			_restart()
-		8:
-			if Game.is_tutorial() and hud.tutorial_forced:
-				hud.show_toast(Loc.t("先完成新手教程", "Finish the tutorial first"))
+		12:
+			if _can_save() and not _save_game("auto"):
 				return
 			_close_settings()
-			_back_to_menu()
-	if index in [3, 4]:
-		_sync_settings_values()
+			_back_to_menu(true)
 
 
 func _toggle_language() -> void:
@@ -922,6 +1569,12 @@ func _toggle_language() -> void:
 		return
 	var current := String(Save.get_setting("language", "zh"))
 	Save.set_setting("language", "en" if current == "zh" else "zh")
+	if simulation != null:
+		if simulation.mission != null:
+			hud.map_name = simulation.mission.title()
+		else:
+			hud.map_name = Game.config.title() if Game.is_tutorial() else Game.city.display_name()
+		_refresh_tutorial_hud()
 	_refresh_mode_bests()
 
 
@@ -938,6 +1591,7 @@ func _handle_week_input(event: InputEvent) -> void:
 
 
 func _on_week_completed(cards: Array, week_number: int) -> void:
+	_cancel_unfinished_edit()
 	if hud != null:
 		hud.show_week(cards, week_number,
 			simulation.pending_reward_title if simulation != null else "")
@@ -947,7 +1601,8 @@ func _on_week_completed(cards: Array, week_number: int) -> void:
 
 
 func _choose_upgrade(index: int) -> void:
-	if simulation == null or hud == null or not hud.week_modal:
+	if simulation == null or hud == null or not hud.week_modal \
+			or index < 0 or index >= simulation.pending_cards.size():
 		return
 	Audio.play("click")
 	simulation.choose_upgrade(index)
@@ -981,7 +1636,7 @@ func _on_stock_drop(kind: String, pos: Vector2) -> void:
 			else:
 				hud.show_toast(Loc.t("把车厢拖到一列车上", "Drop the carriage onto a train"))
 		"interchange":
-			var st := network.station_at(pos, Shape.STATION_RADIUS + 14.0)
+			var st := network.station_at(pos, editor.station_radius(Shape.STATION_RADIUS + 14.0))
 			ok = simulation.place_interchange(st)
 			if ok:
 				Audio.play("upgrade")
@@ -1001,8 +1656,14 @@ func _handle_station_pick(event: InputEvent) -> void:
 # ---------------------------------------------------------------------------
 
 func _on_game_over(_station: Station) -> void:
+	if level.campaign:
+		campaign.show()
+		return
+	_cancel_unfinished_edit()
+	_record_build()
 	Game.paused = true
 	Audio.play("gameover")
+	hud.failure = ServiceReport.inspect(simulation, _station) if _station != null else {}
 	var score := Game.score_value(simulation)
 	_record_run_result()
 	_ending_score = score
@@ -1020,6 +1681,40 @@ func _on_game_over(_station: Station) -> void:
 		hud.show_game_over(_ending_score, _ending_best, _ending_can_restart)
 
 
+func _on_puzzle_ended(won: bool) -> void:
+	if not won:
+		_on_game_over(null)
+		return
+	Game.paused = true
+	_cancel_unfinished_edit()
+	_record_build()
+	var mission := simulation.mission
+	if mission.id == "workshop" and Game.community_id == "":
+		Game.author_recorded = preload("res://data/gallery.gd").record_win(simulation, Game.design)
+	if mission.id in DispatchPuzzles.IDS:
+		Save.record_puzzle(mission.id, mission.stars, simulation.elapsed)
+		hud.dialogs.earned = _unlock_puzzles()
+	editor.set_process_unhandled_input(false)
+	hud.show_game_over(mission.progress, mission.stars)
+	Audio.play("upgrade")
+
+
+func _on_contract_paid(amount: int) -> void:
+	hud.show_toast(Loc.t("周目标达成  +%d 金币", "Weekly goal  +%d coins") % amount)
+	Audio.play("upgrade")
+
+
+func _on_accounts_closed(number: int, cost: int) -> void:
+	hud.show_toast(Loc.t("第 %d 周维护费 %d 金币，运营页可查周报", "Week %d upkeep %d · see Reports") % [number, cost])
+
+
+func _on_journey_finished(person: Passenger, station: Station) -> void:
+	if hud.controls.watch.rider == person:
+		hud.controls.watch.set_rider(null)
+		hud.show_toast(Loc.t("追踪乘客抵达 #%02d · 共 %.1f 秒 · 换乘 %d 次", "Rider arrived at #%02d · %.1f s · %d transfers") % [
+			station.id + 1, maxf(0.0, simulation.elapsed - person.spawn_time), person.transfers])
+
+
 func _on_passengers_delivered(station: Station, count: int) -> void:
 	if fx_layer != null:
 		fx_layer.spawn_delivery(station.pos, count)
@@ -1032,8 +1727,13 @@ func _on_overload_started(station: Station) -> void:
 	Audio.play("warn")
 
 
+func _record_build() -> void:
+	if simulation != null and not Game.is_tutorial() and not _restoring:
+		simulation.journal.capture(network, simulation.elapsed)
+
+
 func _on_station_added(_station: Station) -> void:
-	if _demo:
+	if _demo or _restoring:
 		return
 	Audio.play("station")
 
@@ -1055,7 +1755,12 @@ func _build_world() -> void:
 	map_view.name = "MapLayer"
 	map_view.z_index = 0
 	world.add_child(map_view)
-	map_view.setup(level)
+	map_view.setup(level, network)
+
+	heat_layer.name = "FlowHeat"
+	heat_layer.z_index = 95
+	heat_layer.visible = false
+	world.add_child(heat_layer)
 
 	line_layer = LineLayer.new()
 	line_layer.name = "LineLayer"
@@ -1139,9 +1844,12 @@ func _build_ui() -> void:
 	hud.name = "Hud"
 	ui.add_child(hud)
 	hud.setup(network, level)
+	hud.controls.editor = editor
+	hud.controls.show_tips = bool(Save.get_setting("show_tips", true)) and not _skip_onboarding and not Game.is_daily() and not _demo
 	editor.toast_requested.connect(hud.show_toast)
 	editor.settings_requested.connect(_open_settings)
 	editor.stock_drop_requested.connect(_on_stock_drop)
+	editor.passenger_picked.connect(_open_room)
 	hud.name_submitted.connect(_on_player_name_submitted)
 	if Cloud != null:
 		Cloud.updated.connect(_on_cloud_updated)
@@ -1164,11 +1872,24 @@ func _build_ui() -> void:
 # ---------------------------------------------------------------------------
 
 func _start_session() -> void:
+	Game.author_recorded = false
 	if _pose == "week":
 		level.week_seconds = 7.0
 	if _pose == "night":
 		level.start_hour = 19.0
 	simulation = Simulation.new(network, level, Game.rng)
+	_schedule_save()
+	simulation.milestones.enabled = not Game.config.is_special() and not Game.city.is_custom \
+		and not _demo and _smoke_ticks < 0 and _shot_path.is_empty() and _pose.is_empty()
+	hud.simulation = simulation
+	heat_layer.sim = simulation
+	if level.urban:
+		var markers := preload("res://view/urban_layer.gd").new()
+		markers.sim = simulation
+		markers.z_index = 213
+		station_layer.add_child(markers)
+		markers.z_as_relative = false
+	_apply_city_events()
 	simulation.screen_size = get_viewport_rect().size
 	if camera != null:
 		simulation.current_camera_zoom = camera.zoom.x
@@ -1179,10 +1900,59 @@ func _start_session() -> void:
 	simulation.game_over.connect(_on_game_over)
 	simulation.week_completed.connect(_on_week_completed)
 	simulation.passengers_delivered.connect(_on_passengers_delivered)
+	simulation.journey_finished.connect(_on_journey_finished)
 	simulation.overload_started.connect(_on_overload_started)
+	simulation.puzzle_ended.connect(_on_puzzle_ended)
+	simulation.contract_paid.connect(_on_contract_paid)
+	simulation.accounts_closed.connect(_on_accounts_closed)
+	simulation.passenger_boarded.connect(func(id: int): Audio.play("board", id))
+	simulation.passenger_transferred.connect(func(st: Station): Audio.play("transfer", st.shape))
+	simulation.train_deployed.connect(func(id: int): Audio.play("depart", id))
 	network.station_added.connect(_on_station_added)
 
-	if _demo:
+	if not Game.resume_data.is_empty():
+		_restoring = true
+		var saved := Game.resume_data
+		Game.resume_data = {}
+		var loaded := NetworkCheckpoint.restore(simulation, saved)
+		_restoring = false
+		if loaded:
+			_apply_city_events()
+			if level.campaign:
+				Game.speed = saved.speed
+				campaign.start(true)
+				return
+			if simulation.current_camera_zoom <= 0.0:
+				simulation.current_camera_zoom = simulation.framed_zoom_target()
+			camera.zoom = Vector2.ONE * simulation.current_camera_zoom
+			Game.speed = clampf(saved.speed, 1.0, 3.0)
+			Game.paused = true
+			_schedule_save()
+			hud.show_toast(Loc.t("运营已恢复，点击播放继续", "Service restored · press Play to resume"))
+			return
+		_reject_start(Loc.t("无法恢复这份进度，原存档已保留。", "Could not restore this run. Your save is intact."))
+		return
+	if level.campaign:
+		campaign.start(false)
+	elif level.sandbox:
+		camera.zoom = Vector2.ONE
+		simulation.current_camera_zoom = 1.0
+		for stop in Game.design.stops:
+			network.add_station(Vector2(stop[0], stop[1]), stop[2])
+		Game.paused = true
+	elif Game.is_puzzle():
+		camera.zoom = Vector2.ONE
+		simulation.current_camera_zoom = 1.0
+		simulation.mission.populate(network)
+		if editor.reuse_puzzle_routes(Game.pending_puzzle_routes):
+			hud.show_toast(Loc.t("已沿用线路。可重新分配车辆和换乘中心。", "Routes restored. Reassign your fleet and hubs."))
+		Game.pending_puzzle_routes = {}
+		if simulation.mission.id == "workshop" and Game.community_id == "":
+			simulation.solution_history = preload("res://sim/solution_history.gd").new()
+		simulation.ops.generated = network.total_waiting()
+		Game.paused = true
+		hud.map_name = simulation.mission.title()
+	elif _demo:
 		# 所有演示都用自适应布局，适配 2400×1200 大地图与新增水系
 		var demo_seed := 3
 		if Game.city_id != CityMaps.default_city_id():
@@ -1205,6 +1975,19 @@ func _start_session() -> void:
 			# 开局固定三座基础车站：圆形（居民区）、三角形（商务区）、方形（车站）
 			simulation.spawner.spawn_rect = simulation.spawn_world_rect()
 			simulation.spawner.spawn_starting_trio(network)
+		if network.stations.size() < (40 if Game.is_manager() else 3):
+			_reject_start(Loc.t("可连通的陆地不足，请调整地形或选择其他城市。",
+				"Not enough connected land. Adjust terrain or choose another city."))
+
+
+## 自制地图可能没有满足间距和桥隧预算的开局。空局不记分，也不覆盖已有进度。
+func _reject_start(message: String) -> void:
+	_restoring = true
+	Game.paused = true
+	Game.menu_notice = message
+	Game.menu_page = "cities"
+	editor.set_process_unhandled_input(false)
+	get_tree().reload_current_scene.call_deferred()
 
 
 ## 新手教程：三座固定位置的实际站台，不随机生成，不自动配车。
@@ -1223,7 +2006,6 @@ func _setup_tutorial() -> void:
 	_tutorial.finished.connect(_on_tutorial_finished)
 	_tutorial_upgrade_offered = false
 	if hud != null:
-		hud.tutorial_forced = Save != null and not Save.tutorial_done()
 		hud.map_name = Loc.t("新手教程", "Tutorial")
 	_refresh_tutorial_hud()
 
@@ -1254,17 +2036,12 @@ func _on_tutorial_finished() -> void:
 	if Save != null:
 		Save.mark_tutorial_done()
 	Game.paused = true
-	if hud != null:
-		hud.tutorial_forced = false
 	if editor != null:
 		editor.set_process_unhandled_input(false)
 	_refresh_tutorial_hud()
 
 
 func _finish_tutorial_to_menu() -> void:
-	if hud != null and hud.tutorial_forced and not hud.tutorial_complete:
-		hud.show_toast(Loc.t("先完成新手教程", "Finish the tutorial first"))
-		return
 	Game.paused = false
 	_tutorial = null
 	if hud != null:
@@ -1385,6 +2162,7 @@ func _apply_pose() -> void:
 					dst.stops.append(st)
 				dst.is_loop = src.is_loop
 				dst.bend_flips = src.bend_flips.duplicate()
+				dst.detours = src.detours.duplicate()
 				dst.rebuild()
 				network.touch()
 		"carriages":
@@ -1629,4 +2407,6 @@ func _capture_and_quit() -> void:
 	var err := image.save_png(_shot_path)
 	_print_stats()
 	print("SCREENSHOT ", _shot_path, " err=", err)
+	Audio.shutdown()
+	await get_tree().create_timer(0.15).timeout
 	get_tree().quit(0 if err == OK else 1)

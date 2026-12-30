@@ -7,6 +7,8 @@ static func run(h: TestHarness) -> void:
 	_test_corner_clamp(h)
 	_test_octilinear(h)
 	_test_line_render_offset(h)
+	_test_ordered_offsets(h)
+	_test_shared_tracks(h)
 
 
 static func _test_three_stops(h: TestHarness) -> void:
@@ -134,3 +136,96 @@ static func _test_line_render_offset(h: TestHarness) -> void:
 	var near_offset := LineGeometry.offset_points(near_axis, 6.0)
 	h.check(absf(near_offset[1].x) < 12.0, "近竖直折线不会产生超长 miter 尖刺")
 	h.check((near_offset[1] - near_axis[1]).length() < 20.0, "偏移量保持在合理范围")
+
+
+static func _test_ordered_offsets(h: TestHarness) -> void:
+	h.section("geometry/retrace")
+	var net := MetroNetwork.new()
+	var a := net.add_station(Vector2(200, 350), Shape.Kind.CIRCLE)
+	var b := net.add_station(Vector2(900, 350), Shape.Kind.TRIANGLE)
+	var c := net.add_station(Vector2(550, 350), Shape.Kind.SQUARE)
+	var d := net.add_station(Vector2(550, 700), Shape.Kind.PLUS)
+	var line := net.create_line()
+	for st in [a, b, c, d]:
+		line.add_stop(st)
+	net.touch()
+	var g := line.geometry
+	h.check(g.stop_offsets[2] > g.stop_offsets[1], "折返后经过的站不会映射到第一次经过的位置")
+	h.check(g.curve_entries[1].x > g.curve_entries[0].x, "折返后的弯道限速位置保持有序")
+	var train := Train.new()
+	train.place_on_line(line, c.pos)
+	h.near(train.dist, g.stop_offsets[2], 0.01, "在折返站投车能定位到实际站台")
+	h.eq(train.target_index, 3, "投车后按站序前往下一站")
+	var sim := Simulation.new(net, net.level, RandomNumberGenerator.new())
+	sim.auto_spawn = false
+	var passenger := Passenger.new(c.shape, 0.0, a.pos)
+	a.waiting.append(passenger)
+	for i in 1800:
+		sim.tick(Simulation.STEP)
+		if sim.delivered > 0:
+			break
+	h.eq(sim.delivered, 1, "折返线路能正常送达")
+	h.check(sim.elapsed > 8.0, "列车不会在首次经过时瞬移到折返点")
+
+
+static func _test_shared_tracks(h: TestHarness) -> void:
+	h.section("geometry/shared_tracks")
+	var level := LevelData.new()
+	level.rivers = [PackedVector2Array([Vector2(480, 0), Vector2(640, 0),
+		Vector2(640, 900), Vector2(480, 900)])]
+	var net := MetroNetwork.new(level)
+	var a := net.add_station(Vector2(200, 300), Shape.Kind.CIRCLE)
+	var b := net.add_station(Vector2(900, 300), Shape.Kind.SQUARE)
+	var c := net.add_station(Vector2(900, 750), Shape.Kind.TRIANGLE)
+	var d := net.add_station(Vector2(1800, 750), Shape.Kind.DIAMOND)
+	var one := net.create_line()
+	one.add_stop(a)
+	one.add_stop(b)
+	one.add_stop(c)
+	var two := net.create_line()
+	two.add_stop(b)
+	two.add_stop(a)
+	var three := net.create_line()
+	three.add_stop(c)
+	three.add_stop(d)
+	net.touch()
+	var upper := one.geometry.track().sample(350).origin
+	var lower := two.geometry.track().sample(350).origin
+	h.near(upper.y, 293.0, 0.02, "第一条共线轨道位于上侧")
+	h.near(lower.y, 307.0, 0.02, "反向线仍分到另一侧")
+	h.near(one.geometry.track().nearest_distance(upper), 350.0, 0.02, "并行轨道反查实际里程")
+	h.eq(three.geometry.track(), three.geometry, "不共线的整条线路不位移")
+	h.eq(one.geometry.track().sample(900).origin, one.geometry.sample(900).origin, "独立段保持原位")
+	h.eq(one.geometry.track().sample(0).origin, a.pos, "并轨区间回到站心")
+	var editor := LineEditor.new()
+	editor.setup(net, level)
+	h.eq(editor._line_hit(upper).get("line"), one, "能选中第一条并轨线")
+	h.eq(editor._line_hit(lower).get("line"), two, "能选中反向并轨线")
+	h.eq(editor._handle_at(editor._handle_world_position(two, true)), two, "重叠端点优先最近手柄")
+	var sim := Simulation.new(net, level, RandomNumberGenerator.new())
+	sim.auto_spawn = false
+	h.eq(sim.nearest_line(lower), two, "投车目标与显示轨道匹配")
+	h.check(sim.place_train(one, upper) and sim.place_train(two, lower), "可以分别投车")
+	h.eq(editor._train_at(lower).get("line"), two, "并排行车能准确选择列车")
+	var view := TrainView.new()
+	view.update_from(two.trains[0], two)
+	h.near(view.position.distance_to(lower), 0, 0.05, "列车中心落在反向轨道上")
+	var bridges := BridgeLayer.new()
+	bridges.setup(net)
+	bridges._rebuild()
+	h.eq(bridges.markings.marks.size(), 4, "并行轨道各有两岸桥梁标记")
+	for mark in bridges.markings.marks:
+		h.near(absf(mark.pos.y - 300.0), 7.0, 0.1, "桥梁标记与并行轨道对齐")
+	var dashes := RiverDashLayer.new()
+	dashes.setup(net)
+	var rows := {}
+	for dash in dashes._dashes:
+		rows[roundi(dash[0].y)] = true
+	h.check(rows.has(293) and rows.has(307), "水面虚线与并行轨道对齐")
+	h.eq(net.used_bridges(), 2, "显示分轨不改变桥梁用量")
+	net.remove_line(two)
+	h.eq(one.geometry.track(), one.geometry, "移除并轨线后恢复原轨道")
+	view.free()
+	bridges.free()
+	dashes.free()
+	editor.free()

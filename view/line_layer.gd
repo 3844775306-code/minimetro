@@ -7,52 +7,140 @@ var network: MetroNetwork = null
 var _views := {}
 
 const LINE_WIDTH := 12.0
+const CLOSE_LINE_WIDTH := 10.0
+var stroke_width := LINE_WIDTH
+
+
+## 只在相机靠近时减轻线条，远景保留原宽度。缩放不影响线路几何或拾取。
+static func width_for_zoom(zoom: float) -> float:
+	return lerpf(LINE_WIDTH, CLOSE_LINE_WIDTH, smoothstep(1.25, 2.0, zoom))
 
 
 func setup(net: MetroNetwork) -> void:
 	network = net
+	network.sync_tracks()
 	_sync()
 
 
-func _process(_delta: float) -> void:
-	if network != null:
+var _revision := -1
+var _width := 0.0
+var _motions := {}
+var focus_id := -1
+var _previous_focus := -1
+const DURATION := 0.235
+
+
+func _process(delta: float) -> void:
+	if network == null:
+		return
+	if network.version != _revision or not is_equal_approx(_width, stroke_width) or focus_id != _previous_focus:
 		_sync()
+	if _motions.is_empty():
+		return
+	for id in _motions.keys():
+		var state: Dictionary = _motions[id]
+		state.age += delta
+		if state.age >= DURATION:
+			if _views.has(id):
+				_views[id].visible = true
+			_motions.erase(id)
+	queue_redraw()
 
 
 func _sync() -> void:
+	_revision = network.version
+	_previous_focus = focus_id
+	_width = stroke_width
 	var live := {}
 	for line in network.lines:
 		live[line.id] = line
-	var ids: Array = _views.keys()
-	for i in ids.size():
-		if not live.has(ids[i]):
-			var dead: Line2D = _views[ids[i]]
+	for id in _views.keys():
+		if not live.has(id):
+			var dead: Line2D = _views[id]
+			_begin(id, dead.points, PackedVector2Array(), dead.default_color)
 			dead.queue_free()
-			_views.erase(ids[i])
+			_views.erase(id)
 	for line in network.lines:
 		var view: Line2D = _views.get(line.id)
 		if view == null:
 			view = _make_view(line)
 			_views[line.id] = view
-		var index := network.lines.find(line)
-		var offset := LineGeometry.render_offset(index, network.lines.size())
-		line.render_offset = offset
-		var offset_key := "%d:%d" % [index, network.lines.size()]
-		var cached: Variant = view.get_meta("line_ref") if view.has_meta("line_ref") else null
-		var cached_version: int = int(view.get_meta("geometry_version")) if view.has_meta("geometry_version") else -1
-		var cached_offset: String = String(view.get_meta("offset_key")) if view.has_meta("offset_key") else ""
-		if cached != line or cached_version != line.version or cached_offset != offset_key:
-			view.set_meta("line_ref", line)
-			view.set_meta("geometry_version", line.version)
-			view.set_meta("offset_key", offset_key)
-			view.default_color = line.color
-			view.points = LineGeometry.offset_points(line.geometry.points, offset)
+		var focused := focus_id == line.id
+		view.width = stroke_width + (2.0 if focused else 0.0)
+		view.modulate.a = 1.0 if focused or focus_id < 0 else 0.22
+		view.z_index = 1 if focused else 0
+		view.default_color = line.color
+		var track := line.geometry.track()
+		if view.get_meta("version", -1) != line.version or view.get_meta("track", self) != track:
+			# 别的线路增删造成的分轨变化只调整位置，不把既有线路整条重画。
+			if view.get_meta("version", -1) != line.version:
+				_begin(line.id, view.points, track.points, line.color)
+			else:
+				_motions.erase(line.id)
+			view.set_meta("track", track)
+			view.set_meta("version", line.version)
+			view.points = track.points
+			view.visible = not _motions.has(line.id)
+
+
+## 只让新增或替换的区段生长。首端延伸时从原有端点向外绘制。
+static func changed_parts(before: PackedVector2Array, after: PackedVector2Array) -> Dictionary:
+	var prefix := 0
+	var suffix := 0
+	var common := mini(before.size(), after.size())
+	while prefix < common and before[prefix].is_equal_approx(after[prefix]):
+		prefix += 1
+	while suffix + prefix < common and before[-1-suffix].is_equal_approx(after[-1-suffix]):
+		suffix += 1
+	var old := before.slice(maxi(0, prefix - 1), mini(before.size(), before.size() - suffix + 1))
+	var fresh := after.slice(maxi(0, prefix - 1), mini(after.size(), after.size() - suffix + 1))
+	if prefix == 0 and suffix > 0:
+		old.reverse()
+		fresh.reverse()
+	return {"head": after.slice(0, prefix), "tail": after.slice(after.size() - suffix), "old": old, "fresh": fresh}
+
+
+func _begin(id: int, previous: PackedVector2Array, next: PackedVector2Array, tint: Color) -> void:
+	_motions.erase(id)
+	if previous == next or maxi(previous.size(), next.size()) < 2:
+		return
+	var motion := changed_parts(previous, next)
+	motion.age = 0.0
+	motion.tint = tint
+	for key in ["old", "fresh"]:
+		var part := LineGeometry.new()
+		part.points = motion[key]
+		part._rebuild_lengths()
+		motion[key] = part
+	_motions[id] = motion
+
+
+func _ink(path: PackedVector2Array, color: Color, width: float) -> void:
+	if path.size() < 2:
+		return
+	draw_polyline(path, color, width, true)
+	draw_circle(path[0], width * 0.5, color, true, -1, true)
+	draw_circle(path[-1], width * 0.5, color, true, -1, true)
+
+
+func _draw() -> void:
+	for id in _motions:
+		var m: Dictionary = _motions[id]
+		var t := smoothstep(0.0, DURATION, m.age)
+		var tone := Color(m.tint, 1.0 if focus_id in [id, -1] else 0.22)
+		var width := stroke_width + (2.0 if focus_id == id else 0.0)
+		_ink(m.head, tone, width)
+		_ink(m.tail, tone, width)
+		if m.old.total_length > 0.5:
+			_ink(m.old.points_between(0, m.old.total_length * (1.0-t)), Color(tone, tone.a * 0.62 * (1.0-t)), width)
+		if m.fresh.total_length > 0.5:
+			_ink(m.fresh.points_between(0, m.fresh.total_length * t), tone, width)
 
 
 func _make_view(line: MetroLine) -> Line2D:
 	var view := Line2D.new()
 	view.name = "Line%d" % line.id
-	view.width = LINE_WIDTH
+	view.width = stroke_width
 	view.joint_mode = Line2D.LINE_JOINT_ROUND
 	view.begin_cap_mode = Line2D.LINE_CAP_ROUND
 	view.end_cap_mode = Line2D.LINE_CAP_ROUND

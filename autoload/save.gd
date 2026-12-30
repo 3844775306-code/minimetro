@@ -3,25 +3,32 @@ extends Node
 ## 注意：在受限沙箱里 user:// 可能不可写，此时只警告、不崩溃（游戏照常运行）。
 
 const PROFILE_PATH := "user://profile.json"
+var profile_path := PROFILE_PATH
 
 var profile: Profile = null
+var recovered := false
+var read_only := false
 
 
 func _ready() -> void:
-	var had_profile := FileAccess.file_exists(PROFILE_PATH)
 	profile = Profile.new()
-	load_profile()
+	# 命令行实验和测试使用自己的主循环与临时存档，不迁移玩家的正式档案。
+	if DisplayServer.get_name() == "headless" and get_tree().get_script() != null:
+		return
+	var had_profile := load_profile()
 	ensure_player_id()
 	_migrate_onboarding(had_profile)
+	if profile.source_version < Profile.VERSION:
+		save_profile()
 	apply_settings()
 
 
-## 第一次启动的新玩家必须取名并完成教程；功能上线前的旧存档视为已完成引导。
+## 旧档保留已完成的标记，新玩家可以直接开局，按需开启完整教程。
 func _migrate_onboarding(had_profile: bool) -> void:
 	if int(profile.get_setting("onboarding_version", 0)) >= 1:
 		return
 	if had_profile:
-		profile.set_setting("has_player_name", true)
+		# 不以“有档案”推断玩家同意公开署名。
 		profile.set_setting("tutorial_done", true)
 	else:
 		profile.set_setting("has_player_name", false)
@@ -42,6 +49,11 @@ func mark_player_name(value: String) -> void:
 
 func tutorial_done() -> bool:
 	return bool(profile.get_setting("tutorial_done", false))
+
+
+func record_puzzle(id: String, stars: int, seconds: float) -> void:
+	profile.record_puzzle(id, stars, seconds)
+	save_profile()
 
 
 func mark_tutorial_done() -> void:
@@ -69,26 +81,68 @@ func player_id() -> String:
 	return ensure_player_id()
 
 
-func load_profile() -> void:
-	if not FileAccess.file_exists(PROFILE_PATH):
-		return
-	var file := FileAccess.open(PROFILE_PATH, FileAccess.READ)
+func _read_profile(path: String) -> Profile:
+	if not FileAccess.file_exists(path):
+		return null
+	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
-		return
+		return null
 	var text := file.get_as_text()
 	file.close()
-	var loaded := Profile.from_json(text)
-	if loaded != null:
-		profile = loaded
+	return Profile.from_json(text)
 
 
-func save_profile() -> void:
-	var file := FileAccess.open(PROFILE_PATH, FileAccess.WRITE)
+func load_profile() -> bool:
+	recovered = false
+	read_only = false
+	for path in [profile_path, profile_path + ".bak"]:
+		var loaded := _read_profile(path)
+		if loaded != null:
+			profile = loaded
+			recovered = path != profile_path
+			read_only = loaded.source_version > Profile.VERSION
+			return true
+	return false
+
+
+## 先写到同目录，校验后再替换。中断写入时不截断主档，损坏的主档不覆盖上次备份。
+func save_profile() -> bool:
+	if read_only or profile.source_version > Profile.VERSION:
+		return false
+	var previous := _read_profile(profile_path)
+	if previous != null and previous.source_version > Profile.VERSION:
+		read_only = true
+		return false
+	# 常规备份会轮换，额外保留首次升级前的原始档案。
+	var original := previous
+	var original_path := profile_path
+	if original == null and profile.source_version < Profile.VERSION:
+		original_path += ".bak"
+		original = _read_profile(original_path)
+	if original != null and original.source_version < Profile.VERSION:
+		var backup := profile_path + (".pre12" if original.source_version == 0 else ".pre13")
+		if not FileAccess.file_exists(backup) and DirAccess.copy_absolute(original_path, backup) != OK:
+			return false
+	var staging := profile_path + ".tmp"
+	var file := FileAccess.open(staging, FileAccess.WRITE)
 	if file == null:
 		push_warning("无法写入存档（user:// 不可写）: %s" % str(FileAccess.get_open_error()))
-		return
-	file.store_string(profile.to_json())
+		return false
+	var data := profile.to_json()
+	file.store_string(data)
 	file.close()
+	if FileAccess.get_file_as_string(staging) != data:
+		push_warning("玩家档案写入不完整，已保留原档")
+		return false
+	if previous != null:
+		if DirAccess.copy_absolute(profile_path, profile_path + ".bak") != OK:
+			push_warning("玩家档案备份失败，已保留原档")
+			return false
+	if DirAccess.rename_absolute(staging, profile_path) != OK:
+		push_warning("玩家档案替换失败，可从备份读取")
+		return false
+	profile.source_version = Profile.VERSION
+	return true
 
 
 func get_setting(setting_key: String, fallback: Variant = null) -> Variant:
@@ -135,6 +189,10 @@ func record_map_run(mode_key: String, city_id: String, score: int) -> void:
 	save_profile()
 
 
+func shares_scores() -> bool:
+	return not read_only and not needs_player_name() and bool(get_setting("submit_scores", true))
+
+
 func player_name() -> String:
 	return String(profile.get_setting("player_name", "玩家"))
 
@@ -144,6 +202,7 @@ func apply_settings() -> void:
 	var music := clampf(float(profile.get_setting("music_volume", 0.7)), 0.0, 1.0)
 	if has_node("/root/Audio"):
 		var audio := get_node("/root/Audio")
+		audio.adaptive = bool(profile.get_setting("adaptive_music", true))
 		audio.apply_volumes(master, music)
 	Loc.set_language(String(profile.get_setting("language", "zh")))
 	if DisplayServer.get_name() != "headless":

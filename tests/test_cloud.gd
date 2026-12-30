@@ -2,10 +2,16 @@ extends RefCounted
 ## 云端模拟器（排行榜 / 每日榜 / 地图大厅）的纯数据行为。
 
 static func run(h: TestHarness) -> void:
+	var saved: Dictionary = Cloud._data
+	Cloud._seed()
+	h.check(Cloud._data.daily.is_empty() and Cloud._data.best.is_empty(), "新档不预填模拟成绩")
+	h.eq(Cloud.maps()[0].downloads, 0, "示例地图不预填下载量")
 	_test_daily(h)
 	_test_best(h)
 	_test_map_hall(h)
 	_test_daily_city(h)
+	Cloud._data = saved
+	Cloud.save_data()
 
 
 static func _test_daily(h: TestHarness) -> void:
@@ -36,7 +42,7 @@ static func _test_daily(h: TestHarness) -> void:
 static func _test_best(h: TestHarness) -> void:
 	h.section("cloud/best")
 	var board := Cloud.best_leaderboard("classic", "paper", 8)
-	h.check(not board.is_empty(), "地图排行榜有成绩")
+	h.check(board.is_empty(), "未游玩的地图不生成成绩")
 	Cloud.submit_best("classic", "paper", 12345)
 	var updated := Cloud.best_leaderboard("classic", "paper", 8)
 	h.eq(String(updated[0].get("name", "")), Cloud.player_name(), "最高纪录上传后自己是第一")

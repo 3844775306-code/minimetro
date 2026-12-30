@@ -6,7 +6,7 @@ extends RefCounted
 var base: String = "classic" # classic / development
 var endless := false
 var manager := false
-## "" / "daily" / "tutorial"
+## "" / "daily" / "tutorial" / "puzzle_<id>"
 var special := ""
 
 
@@ -26,6 +26,14 @@ static func development() -> RunConfig:
 	return RunConfig.new("development", false, false, "")
 
 
+static func campaign() -> RunConfig:
+	return RunConfig.new("development", false, false, "campaign")
+
+
+func is_campaign() -> bool:
+	return special == "campaign"
+
+
 static func daily() -> RunConfig:
 	return RunConfig.new("classic", false, false, "daily")
 
@@ -35,6 +43,12 @@ static func tutorial() -> RunConfig:
 
 
 static func from_key(mode_key: String) -> RunConfig:
+	if mode_key == "campaign":
+		return campaign()
+	if mode_key in ["sandbox", "puzzle_workshop"]:
+		return RunConfig.new("classic", mode_key == "sandbox", false, mode_key)
+	if mode_key.begins_with("puzzle_") and mode_key.trim_prefix("puzzle_") in DispatchPuzzles.IDS:
+		return RunConfig.new("classic", false, false, mode_key)
 	if mode_key == "daily":
 		return daily()
 	if mode_key == "tutorial":
@@ -107,6 +121,14 @@ func key() -> String:
 
 
 func title() -> String:
+	if is_campaign():
+		return Loc.t("城市战役", "City campaign")
+	if is_sandbox():
+		return Loc.t("自由沙盒", "Sandbox")
+	if special == "puzzle_workshop":
+		return Loc.t("自制关卡", "Custom puzzle")
+	if is_puzzle():
+		return DispatchPuzzles.new(puzzle_id()).title()
 	if special == "daily":
 		return Loc.t("每日挑战", "Daily Challenge")
 	if special == "tutorial":
@@ -159,6 +181,22 @@ func is_tutorial() -> bool:
 
 func is_special() -> bool:
 	return special != ""
+
+
+func is_workshop() -> bool:
+	return special in ["sandbox", "puzzle_workshop"]
+
+
+func is_sandbox() -> bool:
+	return special == "sandbox"
+
+
+func is_puzzle() -> bool:
+	return special.begins_with("puzzle_")
+
+
+func puzzle_id() -> String:
+	return special.trim_prefix("puzzle_") if is_puzzle() else ""
 
 
 ## 地图排行榜按这 8 种配置分类。

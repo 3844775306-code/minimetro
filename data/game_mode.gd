@@ -47,10 +47,10 @@ static func description(kind: int) -> String:
 			return Loc.t("每30秒客运量 · 每+10升级",
 				"Per-30s throughput · +10 upgrade")
 		Kind.DAILY:
-			return Loc.t("每日随机地图 · 每天1次 · 云端榜",
-				"Random daily map · 1/day · cloud")
+			return Loc.t("每日随机地图 · 每天 1 次",
+				"Random daily map · one attempt per day")
 		Kind.MANAGER:
-			return Loc.t("40站 · 7线5隧道 · 固定视角",
+			return Loc.t("40站 · 7线5桥 · 固定视角",
 				"40 stations · 7 lines · fixed camera")
 		Kind.TUTORIAL:
 			return Loc.t("画线 · 环线 · 换乘 · 过河",

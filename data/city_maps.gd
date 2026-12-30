@@ -1,9 +1,8 @@
 class_name CityMaps
 extends RefCounted
-## 城市地图注册表。
-## 河道中心线采用真实城市河道的 WGS84 经纬度简化坐标（公开地理常识数据），
-## 用等距圆柱投影映射到 2400×1200 世界坐标；宽度按玩法放大，不是精确测绘图。
-## 纸城是虚构地图。地图变大后每座城市都增加了更多水系（支流/运河/河流）。
+## 城市注册表。新局使用美术示意图，旧经纬度投影仅用于恢复旧版网络。
+const Atlas := preload("res://data/terrain_atlas.gd")
+static var _legacy: Array[CityMap] = []
 
 const WORLD_SIZE := Vector2(2400, 1200)
 ## 城市水位可用的绘图区域（留出陆地圆角与站点边距）。
@@ -52,7 +51,7 @@ static func default_city_id() -> String:
 
 ## 中心线 → 河道多边形。先做 Catmull-Rom 平滑，再用 Geometry2D 圆角描边：
 ## 弯曲处更顺、两端是圆头，不会出现手写偏移在急弯处的自交尖角。
-static func band(centerline: PackedVector2Array, width: float) -> PackedVector2Array:
+static func band(centerline: PackedVector2Array, width: float, inland: bool = false) -> PackedVector2Array:
 	if centerline.size() < 2:
 		return PackedVector2Array()
 	# 平滑步数降低 + 叠加蜿蜒，让河道更曲折、不要一条平滑的飘带；
@@ -60,9 +59,11 @@ static func band(centerline: PackedVector2Array, width: float) -> PackedVector2A
 	var center := smooth_centerline(centerline, 4)
 	center = _meander(center, width)
 	center = smooth_centerline(center, 2)
-	var offset: Array[PackedVector2Array] = Geometry2D.offset_polyline(
-		center, width * 0.5, Geometry2D.JOIN_ROUND
-	)
+	var offset: Array[PackedVector2Array]
+	if inland:
+		offset = Geometry2D.offset_polyline(center, width * 0.5, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+	else:
+		offset = Geometry2D.offset_polyline(center, width * 0.5, Geometry2D.JOIN_ROUND)
 	if offset.is_empty():
 		return _raw_band(centerline, width)
 	var best: PackedVector2Array = offset[0]
@@ -161,12 +162,12 @@ static func _signed_area(poly: PackedVector2Array) -> float:
 
 ## 编辑器用的河道多边形：只做轻微平滑 + 等宽描边，不叠加随机曲流，
 ## 这样玩家画成什么样，河里就是什么样。
-static func editor_band(centerline: PackedVector2Array, width: float) -> PackedVector2Array:
+static func editor_band(centerline: PackedVector2Array, width: float, rounded := false) -> PackedVector2Array:
 	if centerline.size() < 2 or width <= 0.0:
 		return PackedVector2Array()
 	var center := smooth_centerline(centerline, 3)
 	var offset: Array[PackedVector2Array] = Geometry2D.offset_polyline(
-		center, width * 0.5, Geometry2D.JOIN_ROUND
+		center, width * 0.5, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND if rounded else Geometry2D.END_SQUARE
 	)
 	if offset.is_empty():
 		return _raw_band(centerline, width)
@@ -242,6 +243,27 @@ static func extend_ends(centerline: PackedVector2Array, target: Rect2) -> Packed
 
 
 static func _build_all() -> Array[CityMap]:
+	var cities: Array[CityMap] = []
+	for spec in Atlas.build():
+		cities.append(_make(spec))
+	return cities
+
+
+## 延迟读取旧版，避免更新后既有车站落进新的水域或保护区。
+static func legacy_city(id: String) -> CityMap:
+	if _legacy.is_empty():
+		_legacy = _build_legacy()
+		for city in _legacy:
+			city.layout_version = 1
+			if not city.mountains.is_empty():
+				city.start_tunnels = 3
+	for city in _legacy:
+		if city.id == id:
+			return city
+	return get_city(id)
+
+
+static func _build_legacy() -> Array[CityMap]:
 	var cities: Array[CityMap] = []
 	# 纸城：虚构河道（默认教学图）——主河 + 西侧支流 + 东南水湾
 	cities.append(_make({
@@ -444,7 +466,92 @@ static func _build_all() -> Array[CityMap]:
 		"trains": 4,
 		"bridges": 3,
 	}))
+	# 以下五座城市是为线路规划手绘的示意图。与经纬度投影地图共用相同世界坐标。
+	cities.append(_make({
+		"id": "chongqing", "name_zh": "重庆", "name_en": "Chongqing",
+		"trains": 4, "bridges": 3,
+		"rivers": [
+			band(PackedVector2Array([Vector2(-30, 950), Vector2(360, 825),
+				Vector2(710, 920), Vector2(1060, 820), Vector2(1380, 830),
+				Vector2(1650, 605), Vector2(1980, 550), Vector2(2440, 260)]), 126.0),
+			band(PackedVector2Array([Vector2(360, -40), Vector2(520, 300),
+				Vector2(780, 340), Vector2(1020, 490), Vector2(1300, 550),
+				Vector2(1650, 620)]), 78.0),
+		],
+		"mountains": [
+			PackedVector2Array([Vector2(230, 245), Vector2(310, 205), Vector2(440, 450),
+				Vector2(665, 650), Vector2(620, 712), Vector2(378, 555), Vector2(252, 370)]),
+			PackedVector2Array([Vector2(1530, 1045), Vector2(1710, 785),
+				Vector2(1940, 718), Vector2(2090, 630), Vector2(2150, 691),
+				Vector2(1990, 813), Vector2(1760, 912), Vector2(1630, 1062)]),
+		],
+	}))
+	cities.append(_make({
+		"id": "hongkong", "name_zh": "香港", "name_en": "Hong Kong",
+		"trains": 4, "bridges": 2,
+		"rivers": [
+			band(PackedVector2Array([Vector2(-100, 580), Vector2(360, 615),
+				Vector2(735, 720), Vector2(1130, 670), Vector2(1440, 736),
+				Vector2(1760, 650), Vector2(2080, 540), Vector2(2520, 565)]), 182.0),
+			band(PackedVector2Array([Vector2(340, 630), Vector2(520, 900), Vector2(620, 1300)]), 160.0),
+			band(PackedVector2Array([Vector2(1780, -60), Vector2(1680, 290),
+				Vector2(1920, 375), Vector2(2280, 260), Vector2(2500, 320)]), 104.0),
+		],
+	}))
+	cities.append(_make({
+		"id": "wuhan", "name_zh": "武汉", "name_en": "Wuhan",
+		"trains": 4, "bridges": 3,
+		"rivers": [
+			band(PackedVector2Array([Vector2(275, 1280), Vector2(704, 910),
+				Vector2(1140, 730), Vector2(1445, 470), Vector2(2010, -40)]), 148.0),
+			band(PackedVector2Array([Vector2(-90, 343), Vector2(300, 420),
+				Vector2(590, 365), Vector2(840, 590), Vector2(1150, 730)]), 80.0),
+			band(PackedVector2Array([Vector2(1690, 780), Vector2(1820, 650),
+				Vector2(2040, 735), Vector2(2230, 615)]), 134.0, true),
+			band(PackedVector2Array([Vector2(430, 650), Vector2(360, 795)]), 91.0, true),
+		],
+	}))
+	cities.append(_make({
+		"id": "guangzhou", "name_zh": "广州", "name_en": "Guangzhou",
+		"bridges": 3,
+		"rivers": [
+			band(PackedVector2Array([Vector2(-60, 460), Vector2(335, 580),
+				Vector2(810, 565), Vector2(1090, 670), Vector2(1650, 605),
+				Vector2(2010, 690), Vector2(2450, 603)]), 96.0),
+			band(PackedVector2Array([Vector2(335, 580), Vector2(665, 890),
+				Vector2(1100, 970), Vector2(1590, 886), Vector2(1990, 700)]), 72.0),
+			band(PackedVector2Array([Vector2(1880, 750), Vector2(2000, 1020), Vector2(1950, 1250)]), 97.0),
+		],
+	}))
+	cities.append(_make({
+		"id": "beijing", "name_zh": "北京", "name_en": "Beijing",
+		"bridges": 3,
+		"rivers": [
+			band(PackedVector2Array([Vector2(-10, 155), Vector2(310, 398),
+				Vector2(420, 795), Vector2(775, 1240)]), 91.0),
+			band(PackedVector2Array([Vector2(1200, -15), Vector2(1270, 301),
+				Vector2(1800, 525), Vector2(2040, 730), Vector2(2470, 780)]), 60.0),
+			band(PackedVector2Array([Vector2(750, 224), Vector2(920, 350), Vector2(950, 460)]), 97.0, true),
+		],
+	}))
 	return cities
+
+
+## 难度、首线颜色和选城说明。实际参数由 CityMap.configure 统一应用。
+const PROFILES := {
+	"paper": [1, "#D64545", "客流平缓，超载宽限 34 秒", "Gentle demand · 34s grace period"],
+	"london": [2, "#BA383C", "高峰期间老城运营区间禁止改线", "Old city tracks protected at rush hour"],
+	"paris": [2, "#237BA6", "站距短，新站出现更快", "Close stops · faster growth"],
+	"newyork": [3, "#D46A21", "枢纽密集，岛间客流繁忙", "Busy terminals across islands"],
+	"berlin": [2, "#297867", "多个中心，起步 2 个换乘站", "Multiple hubs · 2 interchanges"],
+	"tokyo": [4, "#B5346B", "密集换乘高峰，开局赠一辆快车", "Dense rush hubs · 1 boosted express"],
+	"shanghai": [4, "#13689C", "城市高速扩张，提前规划跨江", "Rapid growth · plan crossings early"],
+	"chongqing": [4, "#B34C2C", "穿山减速 30%，发展模式隧道更贵", "Slower tunnels · higher building costs"],
+	"hongkong": [4, "#17766C", "九龙与港岛之间有大量过海客", "Heavy cross-harbour demand"],
+	"wuhan": [3, "#326BB4", "两江分三镇，各有客流中心", "Three towns · three travel hubs"],
+	"guangzhou": [3, "#A33667", "居住片区与珠江商务带双向通勤", "Commuters to the Pearl River offices"],
+	"beijing": [4, "#AF3A35", "早高峰进城，晚高峰出城", "Inbound mornings · outbound evenings"],
+}
 
 
 static func _make(spec: Dictionary) -> CityMap:
@@ -452,6 +559,17 @@ static func _make(spec: Dictionary) -> CityMap:
 	city.id = String(spec["id"])
 	city.name_zh = String(spec["name_zh"])
 	city.name_en = String(spec["name_en"])
+	var profile: Array = PROFILES[city.id]
+	city.difficulty = profile[0]
+	city.accent = Color(profile[1])
+	city.rule_zh = profile[2]
+	city.rule_en = profile[3]
+	city.mountains.assign(spec.get("mountains", []))
+	city.landmarks = spec.get("landmarks", [])
+	for zone in spec.get("zones", []):
+		city.restricted_zones.append(zone[0])
+		city.restrictions.append([zone[1], zone[2]])
+	city.start_tunnels = int(spec.get("tunnels", 0))
 	city.start_lines = int(spec.get("lines", 3))
 	city.start_trains = int(spec.get("trains", 3))
 	city.start_bridges = int(spec.get("bridges", 2))

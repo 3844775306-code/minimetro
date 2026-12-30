@@ -5,6 +5,30 @@ static func run(h: TestHarness) -> void:
 	_test_blip(h)
 	_test_chime(h)
 	_test_loop(h)
+	_test_adaptive(h)
+
+
+static func _test_adaptive(h: TestHarness) -> void:
+	h.section("audio/adaptive")
+	var chords := [[220.0, 330.0], [195.0, 292.5]]
+	var base := WaveGen.chord_loop(chords, 2.2)
+	for is_night in [true, false]:
+		var layer := WaveGen.transit_layer(chords, 2.2, is_night)
+		h.eq(layer.loop_end, base.loop_end, "混音各声部循环点相同")
+		h.eq(layer.data.decode_s16(0), 0, "无起始爆音")
+		h.check(absi(layer.data.decode_s16(layer.data.size() - 2)) < 20, "无末尾爆音")
+		var peak := 0
+		var data := layer.data
+		for j in range(0, data.size(), 124):
+			peak = maxi(peak, absi(data.decode_s16(j)))
+		h.check(peak > 1200 and peak < 25000, "有声且混音有余量")
+	var light := WaveGen.mix_levels(3, 20, 0, 0, false, true)
+	var heavy := WaveGen.mix_levels(40, 80, 1.5, 0, false, true)
+	var night := WaveGen.mix_levels(40, 80, 1.5, 1, false, true)
+	h.check(heavy.y > light.y and heavy.y > night.y, "高峰低频增强，夜间收敛")
+	h.check(night.z > heavy.z, "夜色增加泛音")
+	h.check(WaveGen.mix_levels(40, 80, 1.5, 0, true, true).length() < heavy.length(), "暂停时减弱")
+	h.eq(WaveGen.mix_levels(40, 80, 1.5, 1, false, false), Vector3(0.35, 0, 0), "关闭动态混音回到原铺底")
 
 
 static func _test_blip(h: TestHarness) -> void:

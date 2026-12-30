@@ -10,9 +10,18 @@ config_version=5
 
 [application]
 
-config/name="MiniMetro"
-config/description="极简地铁调度（Mini Metro 机制致敬之作）"
-config/version="0.1.0"
+config/name="Railweft"
+config/name_localized={
+"zh": "织轨 Railweft"
+}
+config/description="织轨 · 穿山越江，送每个人回家"
+config/version="1.0.0"
+config/use_custom_user_dir.windows=true
+config/custom_user_dir_name.windows="Godot/app_userdata/MiniMetro"
+boot_splash/bg_color=Color(0.043, 0.176, 0.227, 1)
+boot_splash/image="res://art/icon_512.png"
+boot_splash/fullsize=false
+config/quit_on_go_back=false
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://art/icon_1024.png"
@@ -28,11 +37,11 @@ Cloud="*res://cloud/cloud_service.gd"
 
 window/size/viewport_width=2400
 window/size/viewport_height=1200
-window/size/window_width_override=2400
-window/size/window_height_override=1200
+window/size/window_width_override=1366
+window/size/window_height_override=768
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-window/handheld/orientation=0
+window/handheld/orientation=6
 
 [input_devices]
 
@@ -45,4 +54,6 @@ renderer/rendering_method.web="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_2d=2
+anti_aliasing/quality/msaa_2d.web=0
+anti_aliasing/quality/msaa_2d.mobile=0
 environment/defaults/default_clear_color=Color(0.812, 0.894, 0.918, 1)

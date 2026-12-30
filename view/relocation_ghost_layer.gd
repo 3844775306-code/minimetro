@@ -21,7 +21,7 @@ func _draw() -> void:
 		return
 	for line in network.lines:
 		for train in line.trains:
-			if not train.relocating:
+			if not train.relocating or train.relocate_line_id < 0:
 				continue
 			var target_line := network.line_by_id(train.relocate_line_id)
 			var color: Color = line.color

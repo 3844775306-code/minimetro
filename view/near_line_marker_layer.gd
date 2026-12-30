@@ -44,14 +44,14 @@ static func collect_markers(p_network: MetroNetwork) -> Array:
 		for station in p_network.stations:
 			if line.has_station(station):
 				continue
-			var offset := line.geometry.nearest_distance(station.pos)
-			var on_line := line.geometry.sample(offset).origin
+			var offset := line.geometry.track().nearest_distance(station.pos)
+			var on_line := line.geometry.track().sample(offset).origin
 			var distance := on_line.distance_to(station.pos)
 			if distance < 2.0 or distance > NEAR_DISTANCE:
 				continue
 			markers.append({
 				"line": line,
-				"geometry": line.geometry,
+				"geometry": line.geometry.track(),
 				"offset": offset,
 				"station": station,
 				"distance": distance,

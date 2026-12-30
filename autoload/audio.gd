@@ -1,11 +1,17 @@
 extends Node
 ## 程序化音频：启动时合成音效与氛围音乐，零素材依赖。
-## 音效名字：station / deliver / board / upgrade / warn / gameover / click。
+## 列车、上车、换乘和满载提示单独限频，防止大地图的同时到站事件叠得过响。
+const COOLDOWN_MS := {"station": 160, "deliver": 115, "board": 170, "transfer": 220,
+	"depart": 110, "warn": 800, "upgrade": 240}
 
 var _sfx := {}
 var _players: Array[AudioStreamPlayer] = []
 var _next := 0
-var _music: AudioStreamPlayer = null
+var _layers: Array[AudioStreamPlayer] = []
+var _last_event := {}
+var _current := Vector3(0.35, 0.0, 0.0)
+var _target := Vector3(0.35, 0.0, 0.0)
+var adaptive := true
 var _master_volume := 0.8
 var _music_volume := 0.7
 
@@ -23,13 +29,42 @@ func _ready() -> void:
 		_players.append(player)
 
 
-func play(sound: String) -> void:
-	if not _sfx.has(sound) or _players.is_empty():
+func play(sound: String, variation: int = 0) -> void:
+	if not _sfx.has(sound) or _players.is_empty() or _master_volume <= 0.0:
 		return
+	var now := Time.get_ticks_msec()
+	if now - int(_last_event.get(sound, -2000)) < int(COOLDOWN_MS.get(sound, 0)):
+		return
+	_last_event[sound] = now
 	var player := _players[_next]
 	_next = (_next + 1) % _players.size()
 	player.stream = _sfx[sound]
+	player.pitch_scale = 1.0 + 0.025 * float(variation % 5)
 	player.play()
+
+
+func follow(sim: Simulation, is_paused: bool) -> void:
+	if sim == null or not adaptive:
+		_target = Vector3(0.35, 0.0, 0.0)
+		return
+	var pressure := 0.0
+	for st in sim.network.stations:
+		pressure = maxf(pressure, st.waiting.size() / float(maxi(st.capacity, 1)))
+	_target = WaveGen.mix_levels(sim.network.stations.size(), sim.demand_per_minute(),
+		pressure, Simulation.night_strength(sim.hour_of_day()), is_paused, adaptive)
+
+
+func _process(delta: float) -> void:
+	if _layers.is_empty() or _current == _target:
+		return
+	_current = _current.move_toward(_target, delta * 0.28)
+	_mix()
+
+
+func _mix() -> void:
+	for i in _layers.size():
+		var gain := _master_volume * _music_volume * _current[i]
+		_layers[i].volume_db = linear_to_db(maxf(gain, 0.000001))
 
 
 ## 应用音量设置（0~1 线性）；headless 下播放器为空，直接跳过。
@@ -38,15 +73,25 @@ func apply_volumes(master: float, music: float) -> void:
 	_music_volume = clampf(music, 0.0, 1.0)
 	for player in _players:
 		player.volume_db = linear_to_db(maxf(_master_volume, 0.0001))
-	if _music != null:
-		_music.volume_db = linear_to_db(maxf(_master_volume * _music_volume * 0.35, 0.0001))
+	_mix()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		shutdown()
 
 
 func _exit_tree() -> void:
-	# 主动释放音频流，避免退出时 AudioServer 仍持有播放器/资源引用
-	if _music != null:
-		_music.stop()
-		_music.stream = null
+	shutdown()
+
+
+## 关闭前先停止各轨道，让音频线程能在窗口销毁前释放正在播放的声音。
+func shutdown() -> void:
+	set_process(false)
+	for layer in _layers:
+		layer.stop()
+		layer.stream = null
+	_layers.clear()
 	for player in _players:
 		player.stop()
 		player.stream = null
@@ -57,7 +102,9 @@ func _exit_tree() -> void:
 func _build_sfx() -> void:
 	_sfx["station"] = WaveGen.chime([660.0, 990.0], 0.30, 0.32)
 	_sfx["deliver"] = WaveGen.blip(880.0, 1320.0, 0.14, 0.30)
-	_sfx["board"] = WaveGen.blip(1200.0, 1500.0, 0.05, 0.10)
+	_sfx["board"] = WaveGen.blip(520.0, 720.0, 0.065, 0.08)
+	_sfx["transfer"] = WaveGen.chime([440.0, 660.0], 0.16, 0.13)
+	_sfx["depart"] = WaveGen.blip(260.0, 520.0, 0.21, 0.17)
 	_sfx["upgrade"] = WaveGen.chime([523.25, 659.25, 783.99], 0.55, 0.30)
 	_sfx["warn"] = WaveGen.blip(240.0, 180.0, 0.30, 0.28)
 	_sfx["gameover"] = WaveGen.chime([392.0, 311.13, 246.94], 1.00, 0.32)
@@ -65,13 +112,19 @@ func _build_sfx() -> void:
 
 
 func _build_music() -> void:
-	_music = AudioStreamPlayer.new()
-	_music.name = "Music"
-	_music.volume_db = -14.0
-	add_child(_music)
-	_music.stream = WaveGen.chord_loop([
+	var chords := [
 		[220.00, 261.63, 329.63],
 		[174.61, 220.00, 261.63],
 		[196.00, 246.94, 293.66],
-	], 2.2, 0.16)
-	_music.play()
+	]
+	var streams := [WaveGen.chord_loop(chords, 2.2, 0.16),
+		WaveGen.transit_layer(chords, 2.2, false), WaveGen.transit_layer(chords, 2.2, true)]
+	for i in streams.size():
+		var layer := AudioStreamPlayer.new()
+		layer.name = ["Music", "Pulse", "Night"][i]
+		layer.stream = streams[i]
+		add_child(layer)
+		_layers.append(layer)
+	_mix()
+	for layer in _layers:
+		layer.play()

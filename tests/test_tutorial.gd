@@ -3,6 +3,42 @@ extends RefCounted
 
 static func run(h: TestHarness) -> void:
 	_test_steps(h)
+	_test_live_tips(h)
+
+
+static func _test_live_tips(h: TestHarness) -> void:
+	h.section("tutorial/live-tips")
+	var tips := preload("res://tutorial/play_tips.gd").new()
+	var net := MetroNetwork.new()
+	var sim := Simulation.new(net, net.level, RandomNumberGenerator.new())
+	var line := net.create_line()
+	for i in 4:
+		line.add_stop(net.add_station(Vector2(500 + 160 * i, 510), i % 3))
+	net.touch()
+	sim.elapsed = 60.0
+	tips.advance(sim, 0.0, 0)
+	h.check(tips.key != "extend", "已接上新站时不再催促接入")
+	var extra := net.add_station(Vector2(1300, 500), Shape.Kind.TRIANGLE)
+	tips.advance(sim, 6.0, 0)
+	h.eq(tips.key, "extend", "提醒接入新站")
+	line.add_stop(extra)
+	net.touch()
+	tips.advance(sim, 0.0, 0)
+	h.check(tips.key != "extend", "暂停期间完成接入后立即撤下提示")
+	var resumed := preload("res://tutorial/play_tips.gd").new()
+	sim.elapsed = 300.0
+	tips.hidden = true
+	resumed.advance(sim, 0.0, 1)
+	h.eq(resumed.message(), "", "长期续局不播放早期提示")
+	for i in 7:
+		extra.waiting.append(Passenger.new(Shape.Kind.CIRCLE))
+	extra.overload_timer = 3.0
+	resumed.advance(sim, 0.0, 1)
+	h.eq(resumed.key, "crowd", "续局仍然提示过载")
+	extra.capacity = 12
+	resumed.advance(sim, 0.0, 1)
+	h.eq(resumed.key, "", "扩容解除过载后立即撤下警报")
+	h.eq(tips.message(), "", "隐藏后不再显示操作提示")
 
 
 static func _test_steps(h: TestHarness) -> void:

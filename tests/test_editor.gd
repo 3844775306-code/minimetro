@@ -5,10 +5,12 @@ extends RefCounted
 static func run(h: TestHarness) -> void:
 	_test_continuous_draw(h)
 	_test_undo(h)
+	_test_undo_fleet(h)
 	_test_retract_and_rollback(h)
 	_test_cancel(h)
 	_test_extend_from_handle(h)
 	_test_reorder(h)
+	_test_branch(h)
 	_test_no_line_resource(h)
 	_test_tap_flip(h)
 	_test_drag_insert(h)
@@ -28,6 +30,31 @@ static func _make(level: LevelData) -> Array:
 	var editor := LineEditor.new()
 	editor.setup(network, level, null)
 	return [network, editor]
+
+
+static func _test_branch(h: TestHarness) -> void:
+	h.section("editor/branch")
+	var made := _make(LevelData.new())
+	var net: MetroNetwork = made[0]
+	var editor: LineEditor = made[1]
+	var a := net.add_station(Vector2(280, 260), Shape.Kind.CIRCLE)
+	var b := net.add_station(Vector2(530, 260), Shape.Kind.SQUARE)
+	var c := net.add_station(Vector2(710, 260), Shape.Kind.CIRCLE)
+	var d := net.add_station(Vector2(530, 710), Shape.Kind.TRIANGLE)
+	var line := net.create_line()
+	for st in [a, b, c]:
+		line.add_stop(st)
+	net.touch()
+	editor.begin_gesture(b.pos)
+	editor.move_gesture(d.pos)
+	editor.end_gesture(d.pos)
+	h.eq(net.lines.size(), 2, "从中间站画换乘线")
+	h.eq(b.line_ids.size(), 2, "两条线共享车站")
+	h.eq(line.stops, [a, b, c], "原线不换序")
+	editor.undo()
+	h.eq(net.lines.size(), 1, "撤销只移除支线")
+	h.eq(editor._undo.size(), 0, "同一手势只压入一次快照")
+	editor.free()
 
 
 static func _test_continuous_draw(h: TestHarness) -> void:
@@ -75,6 +102,70 @@ static func _test_undo(h: TestHarness) -> void:
 	h.eq(network.lines.size(), 0, "撤销后线路消失")
 	h.eq(network.available_lines(), level.start_lines, "撤销后资源返还")
 	h.eq(a.line_ids.size(), 0, "撤销后站点缓存清理")
+	editor.free()
+
+
+static func _test_undo_fleet(h: TestHarness) -> void:
+	h.section("editor/undo_fleet")
+	var level := LevelData.new()
+	level.start_carriages = 1
+	var net := MetroNetwork.new(level)
+	var sim := Simulation.new(net, level, RandomNumberGenerator.new())
+	sim.auto_spawn = false
+	sim.inventory_high_speed = 1
+	var editor := LineEditor.new()
+	editor.setup(net, level)
+	editor.simulation = sim
+	var a := net.add_station(Vector2(200, 200), Shape.Kind.CIRCLE)
+	var b := net.add_station(Vector2(800, 200), Shape.Kind.SQUARE)
+	var c := net.add_station(Vector2(200, 700), Shape.Kind.CIRCLE)
+	var d := net.add_station(Vector2(800, 700), Shape.Kind.TRIANGLE)
+	editor.begin_gesture(a.pos)
+	editor.move_gesture(b.pos)
+	editor.end_gesture(b.pos)
+	sim.tick(Simulation.STEP)
+	var first := net.lines[0]
+	var passenger := Passenger.new(b.shape)
+	first.trains[0].riders.append(passenger)
+	editor.begin_gesture(c.pos)
+	editor.move_gesture(d.pos)
+	editor.end_gesture(d.pos)
+	sim.tick(Simulation.STEP)
+	var second := net.lines[1]
+	h.check(sim.place_train(second, c.pos.lerp(d.pos, 0.5), true), "加开高速列车")
+	h.check(sim.place_carriage(c.pos), "给新线加车厢")
+	var displaced := Passenger.new(d.shape)
+	second.trains[0].riders.append(displaced)
+	editor.begin_stock_drag("train", c.pos)
+	editor.cancel_gesture()
+	h.eq(net.lines.size(), 2, "取消库存拖动不撤销上一次画线")
+	editor.undo()
+	h.eq(net.lines.size(), 1, "只移除新线")
+	h.check(net.lines[0] == first, "既有线路对象保持不变")
+	h.check(net.lines[0].trains[0].riders.has(passenger), "既有线路不清客")
+	h.check(c.waiting.has(displaced), "撤掉新线的乘客回到站台")
+	h.eq(net.total_waiting(), 1, "只退回撤销线路上的乘客")
+	h.eq(sim.inventory_trains, 2, "自动配发的车回库")
+	h.eq(sim.inventory_high_speed, 1, "高速列车按类型回库")
+	h.eq(sim.inventory_carriages, 1, "车厢回库")
+	for i in 12:
+		editor.begin_gesture(c.pos)
+		editor.move_gesture(d.pos)
+		sim.tick(Simulation.STEP)
+		h.eq(net.train_count(), 2, "连续重画时仍能自动配车")
+		editor.cancel_gesture()
+		h.eq(sim.total_trains_owned(), 4, "取消已配车的草稿不损失车辆")
+	editor.begin_gesture(a.pos.lerp(b.pos, 0.5))
+	editor.move_gesture(b.pos)
+	editor.advance(LineEditor.DWELL_REMOVE_TIME + 0.1)
+	editor.end_gesture(b.pos)
+	h.eq(net.lines.size(), 0, "两站线路移除一站后取消")
+	h.eq(sim.total_trains_owned(), 4, "缩短至不足两站时归还车辆")
+	h.check(a.waiting.has(passenger), "缩短至不足两站时车内乘客回到附近站台")
+	editor.undo()
+	sim.tick(Simulation.STEP)
+	h.eq(net.train_count(), 1, "撤销删站后重新配车")
+	h.eq(sim.total_trains_owned(), 4, "撤销删站后车辆总量不变")
 	editor.free()
 
 

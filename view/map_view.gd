@@ -3,7 +3,8 @@ extends Node2D
 ## 地图底图：水色背景 + 纸色陆地（圆角矩形）+ 河道（并集填充 + 单条海岸线）。
 ## 河道填充不做逐条描边，重叠/汇流处不会出现内部接缝；只描合并后的水岸轮廓。
 
-const WATER := Color("#CFE4EA")
+const TerrainInk := preload("res://view/terrain_ink.gd")
+const WATER := TerrainInk.WATER
 const PAPER := Color("#F3EFE6")
 const PAPER_EDGE := Color("#E2DAC9")
 const RIVER_EDGE := Color("#B7D3DB")
@@ -13,24 +14,45 @@ const DESK := Color("#D8D0C1")
 
 var level: LevelData = null
 var _land := PackedVector2Array()
-var _water: Array[PackedVector2Array] = []
+var terrain := TerrainInk.new()
+var _network: MetroNetwork
+var _version := -1
+var _banks: Array[PackedVector2Array] = []
 ## 0 = 白天，1 = 夜晚。只改变地面/水面/桌面颜色，不盖全屏暗色滤镜。
 var _night := 0.0
 var _grain: Array[Vector2] = []
+var old_city_peak := 0:
+	set(value):
+		if old_city_peak != value:
+			old_city_peak = value
+			queue_redraw()
 
 
 func set_night_strength(value: float) -> void:
-	var next := clampf(value, 0.0, 1.0)
+	var next := snappedf(clampf(value, 0.0, 1.0), 1.0 / 96.0)
 	if not is_equal_approx(next, _night):
 		_night = next
 		queue_redraw()
 
 
-func setup(p_level: LevelData) -> void:
+func _process(_delta: float) -> void:
+	if _network != null and _version != _network.version:
+		_version = _network.version
+		queue_redraw()
+
+
+func setup(p_level: LevelData, net: MetroNetwork = null) -> void:
+	_network = net
 	level = p_level
 	var rect := Rect2(Vector2.ZERO, level.world_size).grow(-level.land_margin)
 	_land = DrawUtil.rounded_rect(rect, level.land_corner_radius)
-	_water = merge_rivers(level.rivers)
+	# 水系为跨界计算而延长。仅绘制陆地之内的部分，防止远景时画到地图外框。
+	terrain.build(level, _land)
+	_banks.clear()
+	for polygon in merge_rivers(level.rivers):
+		for bank in Geometry2D.intersect_polyline_with_polygon(DrawUtil.closed(polygon), _land):
+			if bank.size() >= 2:
+				_banks.append(bank)
 	# 固定种子的纸面颗粒，增加纸张质感而不影响碰撞/布局
 	_grain.clear()
 	var rng := RandomNumberGenerator.new()
@@ -58,14 +80,23 @@ func _draw() -> void:
 	draw_colored_polygon(DrawUtil.offset(_land, Vector2(9, 11)), shadow)
 	draw_colored_polygon(_land, land_color)
 	draw_polyline(DrawUtil.closed(_land), edge_color, 3.0, true)
-	# 河道：先统一填充，再只描并集的外轮廓（岛/河心岛会作为反向多边形描边）
-	for river in level.rivers:
-		if river.size() < 3:
-			continue
-		draw_colored_polygon(river, water_color)
-	for polygon in _water:
-		if polygon.size() >= 3:
-			draw_polyline(DrawUtil.closed(polygon), river_edge, 2.5, true)
+	terrain.draw(self, _night)
+	for bank in _banks:
+		draw_polyline(bank, Color("#FAF9EA", 0.38 if _night < 0.5 else 0.16), 6.5, true)
+		draw_polyline(bank, river_edge, 2.5, true)
+	if old_city_peak != 0:
+		var area := Simulation.CityDynamics.OLD_CITY
+		var ink := Color("#94622D").lerp(Color("#F6CC77"), _night)
+		draw_rect(area, Color(ink, 0.075))
+		var corners := [area.position, Vector2(area.end.x, area.position.y),
+			area.end, Vector2(area.position.x, area.end.y)]
+		for i in 4:
+			draw_dashed_line(corners[i], corners[(i + 1) % 4], Color(ink, 0.84), 3, 10, true, true)
+		var names := [[area.get_center().x, area.position.y + 106.0, "老城 · 高峰保护", "Old city · protected"]]
+		names.append_array(level.landmarks)
+		terrain.draw_names(self, names, 23, _night, _network)
+	else:
+		terrain.draw_names(self, level.landmarks, 23, _night, _network)
 	# 纸面微颗粒与内侧暖边，让大面积纸色不再平板
 	var grain_color := Color(0.20, 0.18, 0.15, lerpf(0.045, 0.030, _night))
 	for point in _grain:
@@ -77,20 +108,26 @@ func _draw() -> void:
 ## 返回的多边形里，反向绕行的形状代表"水中的岛"，用于描外岸线。
 static func merge_rivers(rivers: Array) -> Array[PackedVector2Array]:
 	var merged: Array[PackedVector2Array] = []
+	var islands: Array[PackedVector2Array] = []
 	for raw in rivers:
 		var river: PackedVector2Array = raw
 		if river.size() < 3:
 			continue
-		if merged.is_empty():
-			merged.append(river)
-			continue
-		var combined: Array[PackedVector2Array] = []
-		for existing in merged:
-			var pieces := Geometry2D.merge_polygons(existing, river)
-			for piece in pieces:
-				if piece.size() >= 3:
-					combined.append(piece)
-		if combined.is_empty():
-			combined.append(river)
-		merged = combined
+		# 只吸收相交的片区。分离的支流原样保留一次，不能在每次合并时重复插入。
+		for index in range(merged.size() - 1, -1, -1):
+			var parts := Geometry2D.merge_polygons(merged[index], river)
+			var outer: Array[PackedVector2Array] = []
+			var holes: Array[PackedVector2Array] = []
+			for part in parts:
+				if Geometry2D.is_polygon_clockwise(part):
+					holes.append(part)
+				else:
+					outer.append(part)
+			if outer.size() != 1:
+				continue
+			river = outer[0]
+			merged.remove_at(index)
+			islands.append_array(holes)
+		merged.append(river)
+	merged.append_array(islands)
 	return merged

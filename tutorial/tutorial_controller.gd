@@ -174,7 +174,8 @@ func _seed_first_passenger() -> void:
 		if line.stops[i].shape != seed_station.shape:
 			seed_target = line.stops[i].shape
 			break
-	seed_station.waiting.append(Passenger.new(seed_target, simulation.elapsed))
+	seed_station.waiting.append(Passenger.new(seed_target, simulation.elapsed, seed_station.pos))
+	simulation.ops.generated += 1
 
 
 ## 第 10 步：C 站 → 对岸 E 站，必须经 B 换乘。
@@ -183,7 +184,8 @@ func _seed_transfer_passenger() -> void:
 		return
 	seed_station = station_c
 	seed_target = station_e.shape
-	station_c.waiting.append(Passenger.new(seed_target, simulation.elapsed))
+	station_c.waiting.append(Passenger.new(seed_target, simulation.elapsed, station_c.pos))
+	simulation.ops.generated += 1
 
 
 func title() -> String:
@@ -218,75 +220,36 @@ func title() -> String:
 
 func body() -> String:
 	match step:
-		0:
-			return Loc.t("按住一座车站，拖到另一座车站后松手。",
-				"Press a station, drag to another station and release.")
-		1:
-			return Loc.t("从线路端点继续拖到第三座车站；也可以拖线段插站。",
-				"Drag from a line end to the third station, or drag a segment.")
-		2:
-			return Loc.t("左上角「列车」现在有 1 辆，拖到刚画好的线路上。",
-				"The Train card has 1. Drag it onto your new line.")
-		3:
-			return Loc.t("左上角「车厢」现在有 1 节，拖到正在运行的列车上。",
-				"The Carriage card has 1. Drag it onto a running train.")
-		4:
-			return Loc.t("车会自己上下客；把这名乘客送到目的地即可完成。",
-				"The train will board and deliver; deliver this passenger.")
-		5:
-			return Loc.t("把新出现的 + 车站拖进线路中段，或从端点接上它。",
-				"Drag the new + station into a segment, or extend a line end to it.")
-		6:
-			return Loc.t("按住 D 旁线段，把光标停在 D 上 0.8 秒，红环填满后松手。",
-				"Drag the segment next to D, hold on D until the red ring fills, then release.")
-		7:
-			return Loc.t("把线路端点拖回起点，闭合成环线。",
-				"Drag a line end back to the first station to close a loop.")
-		8:
-			return Loc.t("已解锁线路 2 与 1 座桥；从河对岸 E 开始画线，接到 B。",
-				"Line 2 and one bridge unlocked. Start at E and draw across the river to B.")
-		9:
-			return Loc.t("左上角「列车」又多了 1 辆，拖到第二条线路上。",
-				"Another Train is in stock. Drag it onto line 2.")
-		10:
-			return Loc.t("C 站乘客要去对岸 E：先坐 1 号线到 B，再换乘 2 号线。",
-				"The C passenger needs E: ride line 1 to B, then transfer to line 2.")
-		11:
-			return Loc.t("每周会暂停并给出两张升级卡；任选一张，熟悉资源循环。",
-				"The game pauses for two weekly cards; pick one to learn the upgrade loop.")
-		_:
-			return Loc.t("你已经掌握了画线、改线、拆站、环线、跨河、第二条线、换乘和升级。",
-				"You know drawing, editing, removing stations, loops, bridges, a second line, transfers and upgrades.")
+		0: return Loc.t("按住圆形站，拖到方形站后松手。", "Drag from the circle to the square.")
+		1: return Loc.t("把线路末端的小圆柄拖到剩下的车站。", "Drag an end handle to the remaining stop.")
+		2: return Loc.t("把左上角的列车拖到刚画好的线路上。", "Drag a train from the top left onto your route.")
+		3: return Loc.t("把左上角的车厢拖到列车上。", "Drag a carriage from the top left onto the train.")
+		4: return Loc.t("小图形代表目的地。让列车把乘客送到同形状的站。", "The small symbol shows the rider’s destination.")
+		5: return Loc.t("按住一段线路，拖到新出现的十字站后松手。", "Pull a segment onto the new cross-shaped stop.")
+		6: return Loc.t("按住十字站旁的线段，拖到十字站并停留。", "Drag a nearby segment onto the cross and hold.")
+		7: return Loc.t("从线路末端的小圆柄拖回另一端的车站。", "Drag one end handle to the opposite stop.")
+		8: return Loc.t("从河对岸的菱形站画第二条线，接到方形站。", "Draw from the diamond across the river to the square.")
+		9: return Loc.t("把左上角的新列车拖到第二条线路上。", "Drag your new train onto the second route.")
+		10: return Loc.t("三角站的乘客会在方形站换乘，前往对岸的菱形站。", "Watch a rider transfer at the square to reach the diamond.")
+		11: return Loc.t("每周会暂停发放奖励，选择一项升级。", "Choose a weekly upgrade to resume service.")
+		_: return Loc.t("已完成全部教程。", "All lessons complete.")
 
 
 func hint() -> String:
 	match step:
-		0:
-			return Loc.t("提示：线路至少需要两座车站", "Tip: a line needs at least 2 stations")
-		1:
-			return Loc.t("提示：三座车站都接上后，列车才会覆盖全图", "Tip: connect all three stations")
-		2:
-			return Loc.t("提示：列车会自动在站台上下客", "Tip: trains stop automatically")
-		3:
-			return Loc.t("提示：车厢只增加容量，不增加速度", "Tip: carriages add capacity, not speed")
-		4:
-			return Loc.t("正在等待第一位乘客送达…", "Waiting for the first delivery…")
-		5:
-			return Loc.t("提示：拖线段中间可以在两站之间插入新站", "Tip: drop on a segment to insert")
-		6:
-			return Loc.t("提示：红色进度环填满后松手，站台就移出线路", "Tip: release after the red ring fills")
-		7:
-			return Loc.t("提示：闭合段会多出一个环形段", "Tip: the closing segment joins both ends")
-		8:
-			return Loc.t("提示：桥 / 隧道额度显示在左上角", "Tip: bridge quota is in the top-left panel")
-		9:
-			return Loc.t("提示：两条线在 B 站交汇，不需要换乘站也能换乘", "Tip: B is the transfer point")
-		10:
-			return Loc.t("正在等待换乘乘客送达…", "Waiting for the transfer delivery…")
-		11:
-			return Loc.t("提示：升级卡会暂停游戏，选完后继续", "Tip: the game pauses until you pick a card")
-		_:
-			return ""
+		0: return Loc.t("线路至少需要两座车站。", "A route needs at least two stops.")
+		1: return Loc.t("也可以把线段拖到车站上来插站。", "You can also pull a segment onto a stop.")
+		2: return Loc.t("列车会自动接送乘客。", "Trains pick up and drop off riders automatically.")
+		3: return Loc.t("每节车厢增加 6 个座位。", "Each carriage adds six seats.")
+		4: return Loc.t("等待第一位乘客抵达。", "Wait for the first rider to arrive.")
+		5: return Loc.t("也可以从端点延长线路。", "Extending an end works too.")
+		6: return Loc.t("等红色进度环填满再松手。", "Release when the red ring fills.")
+		7: return Loc.t("闭环后，列车会沿原来的方向绕行。", "Trains keep their direction on a loop.")
+		8: return Loc.t("已增加一条线路和一座桥，过河会自动用桥。", "One new route and one bridge are ready.")
+		9: return Loc.t("共用一座站就能换乘，无需升级。", "A shared stop allows transfers without an upgrade.")
+		10: return Loc.t("等待换乘的乘客抵达。", "Wait for the transfer to finish.")
+		11: return Loc.t("升级后就能继续运营。", "Service resumes after you choose.")
+		_: return ""
 
 
 func highlights() -> Array[Vector2]:
@@ -298,8 +261,9 @@ func highlights() -> Array[Vector2]:
 			if station_b != null:
 				result.append(station_b.pos)
 		1:
-			if station_c != null:
-				result.append(station_c.pos)
+			for st in [station_a, station_b, station_c]:
+				if st != null and not _station_on_any_line(st):
+					result.append(st.pos)
 		4:
 			if seed_station != null:
 				result.append(seed_station.pos)

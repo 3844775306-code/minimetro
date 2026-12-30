@@ -24,23 +24,33 @@ var total_length := 0.0
 ## 弯道限速点：x = 弧长位置，y = 限速系数（0.3~1.0，乘以列车最高速就是该弯的限速）。
 var curve_entries: Array[Vector2] = []
 var is_loop_geometry := false
+## 仅并行区间需要显示副本。它和原线共用同一弧长坐标，模拟始终读取原线。
+var _track: LineGeometry
+var lanes := PackedFloat32Array()
+var shared_spans := PackedVector3Array()
 
 
 ## 按站点顺序重建几何。loop=true 时把末站到首站也连起来，形成闭合环线。
 ## flips 的 key 形如 "3>7"（线段起点站 id > 终点站 id）。
-func build(stops: Array[Station], flips: Dictionary = {}, loop: bool = false) -> void:
-	var raw := octilinear_route(stops, flips, loop)
-	points = _round_corners(raw)
+func build(stops: Array[Station], flips: Dictionary = {}, loop: bool = false, detours: Dictionary = {}) -> void:
+	_track = null
+	lanes.clear()
+	shared_spans.clear()
+	var stop_vertices := PackedInt32Array()
+	var rounded_vertices := PackedInt32Array()
+	var raw := octilinear_route(stops, flips, loop, stop_vertices, detours)
+	points = _round_corners(raw, rounded_vertices)
 	_rebuild_lengths()
 	stop_offsets = PackedFloat32Array()
-	for st in stops:
-		stop_offsets.append(nearest_distance(st.pos))
+	# 自交、折返时，同一位置可能经过多次。按构造顺序找站台，不能投影到第一次经过的位置。
+	for index in stop_vertices:
+		stop_offsets.append(cumulative[rounded_vertices[index]])
 	is_loop_geometry = loop
-	_build_curve_entries(raw, loop)
+	_build_curve_entries(raw, loop, rounded_vertices)
 
 
 ## 从八向折线的每个拐点算"转角 → 限速系数"，供列车弯道减速用。
-func _build_curve_entries(raw: PackedVector2Array, loop: bool) -> void:
+func _build_curve_entries(raw: PackedVector2Array, loop: bool, rounded_vertices: PackedInt32Array) -> void:
 	curve_entries.clear()
 	if raw.size() < 3:
 		return
@@ -55,7 +65,7 @@ func _build_curve_entries(raw: PackedVector2Array, loop: bool) -> void:
 		var angle := absf(incoming.angle_to(outgoing))
 		if angle < 0.03:
 			continue
-		curve_entries.append(Vector2(nearest_distance(current), _angle_to_factor(angle)))
+		curve_entries.append(Vector2(cumulative[rounded_vertices[i]], _angle_to_factor(angle)))
 	# 环线在接缝处还有一个转角（首站位置）
 	if loop and raw.size() >= 3:
 		var last_dir := raw[raw.size() - 1] - raw[raw.size() - 2]
@@ -123,26 +133,32 @@ static func segment_key(a_id: int, b_id: int) -> String:
 
 ## 完整八向折线（含站点与折点，未圆角）。loop=true 时闭合回首站。
 static func octilinear_route(stops: Array[Station], flips: Dictionary = {},
-		loop: bool = false) -> PackedVector2Array:
+		loop: bool = false, stop_vertices := PackedInt32Array(), detours: Dictionary = {}) -> PackedVector2Array:
 	var out := PackedVector2Array()
+	stop_vertices.clear()
 	if stops.is_empty():
 		return out
 	out.append(stops[0].pos)
+	stop_vertices.append(0)
 	var count := stops.size()
 	for i in range(count - 1):
-		_append_pair(out, stops[i], stops[i + 1], flips)
+		_append_pair(out, stops[i], stops[i + 1], flips, detours)
+		stop_vertices.append(out.size() - 1)
 	if loop and count >= 3:
-		_append_pair(out, stops[count - 1], stops[0], flips)
+		_append_pair(out, stops[count - 1], stops[0], flips, detours)
 	return out
 
 
 static func _append_pair(out: PackedVector2Array, a_station: Station, b_station: Station,
-		flips: Dictionary) -> void:
+		flips: Dictionary, detours: Dictionary) -> void:
 	var a: Vector2 = a_station.pos
 	var b: Vector2 = b_station.pos
-	var flipped: bool = flips.has(segment_key(a_station.id, b_station.id))
-	for bend in bends_between(a, b, flipped):
-		out.append(bend)
+	var key := segment_key(a_station.id, b_station.id)
+	# 绕行折点只有几何意义，不会生成车站、停车动作或换乘关系。
+	if detours.has(key):
+		out.append_array(detours[key])
+	else:
+		out.append_array(bends_between(a, b, flips.has(key)))
 	out.append(b)
 
 
@@ -168,8 +184,6 @@ static func bends_between(a: Vector2, b: Vector2, flipped: bool = false) -> Pack
 			bend = a + Vector2(0.0, signf(d.y) * (ady - adx))
 		else:
 			bend = a + Vector2(d.x, signf(d.y) * adx)
-	if bend.distance_to(a) < 1.0 or bend.distance_to(b) < 1.0:
-		return PackedVector2Array()
 	return PackedVector2Array([bend])
 
 
@@ -205,7 +219,8 @@ static func is_octilinear(points_in: PackedVector2Array) -> bool:
 static func render_offset(index: int, count: int) -> float:
 	if count <= 1:
 		return 0.0
-	return (float(index) - float(count - 1) * 0.5) * 6.0
+	var spacing := minf(14.0, 52.0 / float(count - 1))
+	return (index - (count - 1) * 0.5) * spacing
 
 
 ## 与线段方向无关的“规范法线”：反向绘制同一段时法线同向，
@@ -315,7 +330,7 @@ func nearest_distance(p: Vector2) -> float:
 		var dist_sq: float = p.distance_squared_to(closest)
 		if dist_sq < best_dist_sq:
 			best_dist_sq = dist_sq
-			best_d = cumulative[i] + ab.length() * t
+			best_d = lerpf(cumulative[i], cumulative[i + 1], t)
 	return best_d
 
 
@@ -355,6 +370,9 @@ func clone() -> LineGeometry:
 	copy.total_length = total_length
 	copy.curve_entries = curve_entries.duplicate()
 	copy.is_loop_geometry = is_loop_geometry
+	copy._track = _track
+	copy.lanes = lanes.duplicate()
+	copy.shared_spans = shared_spans.duplicate()
 	return copy
 
 
@@ -370,11 +388,15 @@ func _rebuild_lengths() -> void:
 		cumulative.append(total_length)
 
 
-## 在拐点用二次贝塞尔替代尖角；站点本身仍留在弧长域里（用投影找回）。
-static func _round_corners(raw: PackedVector2Array) -> PackedVector2Array:
+## 记录每个原始折点在圆角中点的索引，供停站与限速使用。
+static func _round_corners(raw: PackedVector2Array, vertices := PackedInt32Array()) -> PackedVector2Array:
+	vertices.clear()
 	if raw.size() < 3:
+		for i in raw.size():
+			vertices.append(i)
 		return raw
 	var out := PackedVector2Array([raw[0]])
+	vertices.append(0)
 	for i in range(1, raw.size() - 1):
 		var prev: Vector2 = raw[i - 1]
 		var cur: Vector2 = raw[i]
@@ -383,12 +405,100 @@ static func _round_corners(raw: PackedVector2Array) -> PackedVector2Array:
 		var d2: Vector2 = next - cur
 		if d1.length() < 0.001 or d2.length() < 0.001:
 			out.append(cur)
+			vertices.append(out.size() - 1)
 			continue
 		var radius: float = minf(CORNER_RADIUS, minf(d1.length(), d2.length()) * 0.45)
 		var a: Vector2 = cur - d1.normalized() * radius
 		var b: Vector2 = cur + d2.normalized() * radius
+		# 保留入弯切点。直接连接首个曲线采样点会使之前的长直道出现细微斜率。
+		out.append(a)
 		for s in range(1, CORNER_SEGMENTS + 1):
 			var t: float = float(s) / float(CORNER_SEGMENTS)
 			out.append(a.lerp(cur, t).lerp(cur.lerp(b, t), t))
+			if s * 2 == CORNER_SEGMENTS:
+				vertices.append(out.size() - 1)
 	out.append(raw[raw.size() - 1])
+	vertices.append(out.size() - 1)
 	return out
+
+
+## 显示和鼠标投影必须使用同一条折线。列车里程、计费、限速和桥隧预算使用原始几何。
+func track() -> LineGeometry:
+	return _track if _track != null else self
+
+
+## 每个站间段单独分配并行轨道。进站前逐渐收拢，离站后平滑拉开。
+func layout_tracks(offsets: PackedFloat32Array, spans := PackedVector3Array()) -> void:
+	if lanes == offsets and shared_spans == spans:
+		return
+	lanes = offsets.duplicate()
+	shared_spans = spans.duplicate()
+	_track = null
+	if not is_drawable() or offsets.is_empty():
+		return
+	var shifted := false
+	for value in offsets:
+		if not is_zero_approx(value):
+			shifted = true
+			break
+	if not shifted and spans.is_empty():
+		return
+	var path := LineGeometry.new()
+	path.total_length = total_length
+	path.stop_offsets = stop_offsets
+	path.is_loop_geometry = is_loop_geometry
+	path.points.append(points[0])
+	var section := 0
+	for i in range(1, points.size()):
+		var start := cumulative[i - 1]
+		var end := cumulative[i]
+		if end <= start:
+			continue
+		while section + 1 < offsets.size() and start >= stop_offsets[section + 1]:
+			section += 1
+		var sideways := offsets[section]
+		var partial: Array[Vector3] = []
+		for span in spans:
+			if span.x < end and span.y > start:
+				partial.append(span)
+		if is_zero_approx(sideways) and partial.is_empty():
+			path.points.append(points[i])
+			path.cumulative.append(end)
+			continue
+		# 同一直段上相邻的共线区间在边界取中间偏移，避免每加入一条线都收回中心。
+		partial.sort_custom(_by_start)
+		var segment := 0
+		var a := stop_offsets[section]
+		var b := stop_offsets[section + 1] if section + 1 < stop_offsets.size() else total_length
+		var ramp := minf(26.0 + absf(sideways), (b - a) * 0.4)
+		var steps := maxi(1, ceili((end - start) / 7.0))
+		for j in range(1, steps + 1):
+			var t := float(j) / steps
+			var d := lerpf(start, end, t)
+			var point := points[i - 1].lerp(points[i], t)
+			var edge := minf(d - a, b - d)
+			var shift := sideways
+			while segment < partial.size() and d > partial[segment].y:
+				segment += 1
+			if segment < partial.size() and d >= partial[segment].x:
+				var span := partial[segment]
+				var leading := d - span.x < span.y - d
+				var gap := minf(d - span.x, span.y - d)
+				var base := sideways
+				if leading and segment > 0 and absf(partial[segment - 1].y - span.x) < 0.1:
+					base = (partial[segment - 1].z + span.z) * 0.5
+				elif not leading and segment + 1 < partial.size() and absf(partial[segment + 1].x - span.y) < 0.1:
+					base = (partial[segment + 1].z + span.z) * 0.5
+				shift = lerpf(base, span.z, smoothstep(0.0, minf(34.0, (span.y - span.x) * 0.41), gap))
+			if edge > 0.001 and ramp > 0.001:
+				var radius := minf(12.0 + absf(shift) * 0.5, edge)
+				var tangent := (sample(d + radius).origin - sample(d - radius).origin).normalized()
+				var normal := Vector2(-tangent.y, tangent.x)
+				point += normal * shift * smoothstep(0.0, ramp, edge)
+			path.points.append(point)
+			path.cumulative.append(d)
+	_track = path
+
+
+static func _by_start(a: Vector3, b: Vector3) -> bool:
+	return a.x < b.x

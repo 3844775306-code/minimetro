@@ -1,6 +1,6 @@
 class_name UiFonts
 extends RefCounted
-## 桌面端继续用系统字体；Web 端浏览器拿不到系统中文字体，必须打包 Noto Sans SC。
+## 桌面优先系统字体。Web 和手机用随包的中文字体，避免系统回退缺字。
 
 const BUNDLED_PATH := "res://art/fonts/NotoSansSC-Regular.otf"
 
@@ -10,7 +10,7 @@ static var _font: Font = null
 static func get_font() -> Font:
 	if _font != null:
 		return _font
-	if OS.has_feature("web") and ResourceLoader.exists(BUNDLED_PATH):
+	if (OS.has_feature("web") or OS.has_feature("mobile")) and ResourceLoader.exists(BUNDLED_PATH):
 		var packed: FontFile = load(BUNDLED_PATH)
 		if packed != null:
 			packed.antialiasing = TextServer.FONT_ANTIALIASING_GRAY

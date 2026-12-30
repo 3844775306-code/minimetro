@@ -4,6 +4,7 @@ extends RefCounted
 static func run(h: TestHarness) -> void:
 	_test_time(h)
 	_test_train_drag(h)
+	_test_relocation_edits(h)
 	_test_carriage_drag(h)
 	_test_express(h)
 	_test_interchange_dwell(h)
@@ -133,6 +134,45 @@ static func _test_train_drag(h: TestHarness) -> void:
 	editor.free()
 
 
+static func _test_relocation_edits(h: TestHarness) -> void:
+	h.section("fleet/relocation_edits")
+	var level := _make_level()
+	var made := _make_net(level)
+	var net: MetroNetwork = made[0]
+	var source: MetroLine = made[1]
+	var target: MetroLine = made[2]
+	var sim := Simulation.new(net, level, RandomNumberGenerator.new())
+	sim.auto_spawn = false
+	var train := _make_train(source)
+	var peer := _make_train(source)
+	peer.id = 2
+	var pos := target.geometry.sample(180.0).origin
+	h.check(sim.request_train_relocation(train, source, target, pos), "空车调动")
+	sim.tick(Simulation.STEP)
+	h.check(is_equal_approx(peer.dwell_left, 10.0 - Simulation.STEP), "调车完成时原线后车不漏帧")
+	h.check(is_zero_approx(train.speed), "跨线后不会在同一帧跑两次")
+	h.eq(train.line_id, target.id, "空车已调入目标线")
+	var end := net.add_station(Vector2(1100, 300), Shape.Kind.SQUARE)
+	source.add_stop(end)
+	peer.line_version = source.version
+	peer.dist = source.geometry.total_length - 50.0
+	peer.riders.append(Passenger.new(Shape.Kind.TRIANGLE))
+	h.check(sim.request_train_relocation(peer, source, target, pos), "载客车开始调动")
+	h.eq(peer.target_index, 2, "原先前往第三站下客")
+	source.edit_legacy_geometry = source.geometry.clone()
+	source.edit_legacy_stops = source.stops.duplicate()
+	source.edit_legacy_valid = true
+	source.remove_tail()
+	net.touch()
+	sim.on_line_edited(source)
+	h.eq(peer.target_index, 1, "原线缩短后重新选择站台")
+	for i in 60:
+		sim.tick(Simulation.STEP)
+	h.eq(peer.line_id, target.id, "删站后仍能完成调动")
+	h.eq(source.stops[1].waiting.size(), 1, "只在新站台放客一次")
+	h.eq(peer.riders.size(), 0, "调车完成后没有重复乘客")
+
+
 static func _test_express(h: TestHarness) -> void:
 	h.section("fleet/express")
 	var level := _make_level()
@@ -215,6 +255,16 @@ static func _test_carriage_drag(h: TestHarness) -> void:
 	h.eq(target.carriages, 1, "目标列车获得车厢")
 	h.eq(source.capacity, Train.BASE_CAPACITY, "源列车容量回落")
 	h.eq(target.capacity, Train.BASE_CAPACITY + Train.CARRIAGE_CAPACITY, "目标列车容量 +6")
+	for i in Train.BASE_CAPACITY + 1:
+		target.riders.append(Passenger.new(Shape.Kind.CIRCLE))
+	editor._move_carriage(target, source)
+	h.eq(target.carriages, 1, "不能拆掉载有乘客的最后一节车厢")
+	h.eq(target.riders.size(), 7, "调车不丢失乘客")
+	target.riders.clear()
+	source.carriages = level.max_carriages
+	source.refresh_capacity()
+	editor._move_carriage(target, source)
+	h.eq(target.carriages, 1, "满编目的车不能再接车厢")
 	editor.free()
 
 

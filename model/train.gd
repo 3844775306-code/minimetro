@@ -10,7 +10,7 @@ extends RefCounted
 const MAX_SPEED := 126.0
 const ACCEL := 90.0
 const DECEL := 144.0
-## 停站时间与上下车人数成正比：每人 0.5 秒；换乘枢纽（容量 12）每人 0.3 秒。
+## 基础上下客间隔。车站的站台数量和换乘通道等级决定实际停靠时长。
 const DWELL_PER_PASSENGER := 0.5
 const DWELL_PER_PASSENGER_INTERCHANGE := 0.3
 const BASE_CAPACITY := 6
@@ -22,6 +22,19 @@ var id: int = 0
 var line_id: int = 0
 ## 新干线：最高速度是一般列车的 2 倍
 var high_speed := false
+## 仅用于自制关卡的参考方案，记部署点，不记录乘客或列车运行态。
+var deployment := Vector2.ZERO
+## 从库存临时调出，高峰结束后正常靠站清客再回库。
+var peak_extra := false
+## 交路以两个站号固定，增删其他站点不影响折返点。负值表示跑全线。
+const FULL := Vector2i(-1, -1)
+var section := FULL
+## 潮汐临客从指定端点出发，峰期结束仍完成这趟单程再回库。
+var duty := 0
+## 满足上下客条件后，因发车间隔等待的起始时刻。
+var ready_since := -1.0
+## 最近一次全网估算时的载客数，和下一次刷新时刻一起保存。
+var forecast_riders := 0
 
 ## 当前弧长位置与速度（速度不会突变，按 ACCEL/DECEL 变化）。
 var dist: float = 0.0
@@ -30,7 +43,7 @@ var speed: float = 0.0
 var dir: int = 1
 var state: int = State.DWELL
 var dwell_left: float = 0.0
-## 到站后的上下客队列：每人 0.5s（换乘枢纽 0.3s），依次执行（视觉上逐个上下）
+## 到站后的上下客队列，由 Simulation 按设施等级分批执行。
 var stop_actions: Array[Dictionary] = []
 var action_timer: float = 0.0
 var action_interval: float = DWELL_PER_PASSENGER
@@ -80,3 +93,73 @@ func is_full() -> bool:
 
 func seat_count() -> int:
 	return riders.size()
+
+
+## 改线后尚未回到新线路的列车仍沿原轨道显示和拾取。
+func visible_track(line: MetroLine) -> LineGeometry:
+	if legacy_active and legacy_geometry != null:
+		return legacy_geometry.track()
+	if line_version != line.version and line.edit_legacy_geometry != null \
+			and line.edit_legacy_geometry.is_drawable():
+		return line.edit_legacy_geometry.track()
+	return line.geometry.track()
+
+
+## 由实际落点沿线路找最近站。编辑器内预览、正常投车和跨线调度使用同一算法。
+func place_on_line(line: MetroLine, pos: Vector2) -> void:
+	var total := line.geometry.total_length
+	var d := clampf(line.geometry.track().nearest_distance(pos), 0.0, total)
+	for i in line.stops.size():
+		if line.stops[i].pos.distance_squared_to(pos) <= 1.0:
+			d = line.geometry.stop_offsets[i]
+			break
+	dist = d
+	speed = 0.0
+	state = Train.State.MOVING
+	dwell_left = 0.0
+	var offsets := line.geometry.stop_offsets
+	var nearest := 0
+	var best_diff := INF
+	var loop_dir := 1
+	for i in offsets.size():
+		var diff := 0.0
+		if line.is_loop:
+			var forward := fposmod(offsets[i] - d, total) if total > 0.001 else 0.0
+			var backward := fposmod(d - offsets[i], total) if total > 0.001 else 0.0
+			diff = minf(forward, backward)
+			if diff < best_diff:
+				loop_dir = 1 if forward <= backward else -1
+		else:
+			diff = absf(offsets[i] - d)
+		if diff < best_diff:
+			best_diff = diff
+			nearest = i
+	if line.is_loop and line.stops.size() >= 3:
+		# 环线也允许双向：按最近站台决定先往哪边开，后续保持该方向
+		if best_diff <= 1.0:
+			loop_dir = 1
+			nearest = (nearest + 1) % line.stops.size()
+		dir = loop_dir
+		target_index = nearest
+		var target := offsets[nearest]
+		if dir > 0 and target <= d:
+			target += total
+		elif dir < 0 and target >= d:
+			target -= total
+		target_dist = target
+		return
+	var station_offset := offsets[nearest]
+	if absf(station_offset - d) < 1.0:
+		# 正好落在站上：朝向下一站（末站则朝前一站）
+		if nearest < line.stops.size() - 1:
+			dir = 1
+			target_index = nearest + 1
+			target_dist = offsets[nearest + 1]
+		else:
+			dir = -1
+			target_index = nearest - 1
+			target_dist = offsets[nearest - 1]
+	else:
+		dir = 1 if station_offset > d else -1
+		target_index = nearest
+		target_dist = station_offset

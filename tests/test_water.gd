@@ -4,6 +4,9 @@ extends RefCounted
 static func run(h: TestHarness) -> void:
 	_test_crossing_detect(h)
 	_test_bridge_budget(h)
+	_test_loop_budget(h)
+	_test_remove_budget(h)
+	_test_offset_dashes(h)
 	_test_spawner_avoids_water(h)
 	_test_shape_weights(h)
 	_test_two_rivers_one_segment(h)
@@ -72,6 +75,104 @@ static func _test_bridge_budget(h: TestHarness) -> void:
 	h.eq(net.used_bridges(), 1, "消耗一座桥")
 	h.eq(net.available_bridges(), 0, "额度归零")
 	editor.free()
+
+
+static func _test_loop_budget(h: TestHarness) -> void:
+	h.section("water/loop_budget")
+	var level := _level_with_river(2)
+	var net := MetroNetwork.new(level)
+	var editor := LineEditor.new()
+	editor.setup(net, level)
+	var a := net.add_station(Vector2(200, 200), Shape.Kind.CIRCLE)
+	var b := net.add_station(Vector2(200, 600), Shape.Kind.TRIANGLE)
+	var c := net.add_station(Vector2(800, 600), Shape.Kind.SQUARE)
+	editor.begin_gesture(a.pos)
+	editor.move_gesture(b.pos)
+	editor.move_gesture(c.pos)
+	editor.move_gesture(a.pos)
+	editor.end_gesture(a.pos)
+	h.check(net.lines[0].is_loop, "两座桥允许闭环")
+	h.eq(net.used_bridges(), 2, "末站回首站也消耗桥")
+	h.eq(net.available_bridges(), 0, "闭合后没有剩余桥")
+	var marks := BridgeLayer.new()
+	marks.setup(net)
+	marks._rebuild()
+	h.eq(marks.markings.marks.size(), 4, "两处跨河均在两岸标注")
+	marks.free()
+	var handle := editor._loop_handle_position(net.lines[0])
+	editor.begin_gesture(handle)
+	editor.advance(LineEditor.DWELL_REMOVE_TIME + 0.1)
+	editor.end_gesture(handle)
+	h.eq(net.used_bridges(), 1, "拆环返还闭合段的桥")
+	editor.undo()
+	h.eq(net.used_bridges(), 2, "撤销拆环恢复桥梁占用")
+	editor.undo()
+	h.eq(net.used_bridges(), 0, "撤销画线返还全部桥")
+	level.start_bridges = 1
+	editor.begin_gesture(a.pos)
+	editor.move_gesture(b.pos)
+	editor.move_gesture(c.pos)
+	editor.move_gesture(a.pos)
+	editor.end_gesture(a.pos)
+	h.check(not net.lines[0].is_loop, "仅一座桥时不能闭环")
+	h.eq(net.used_bridges(), 1, "闭环失败保留开放线路")
+	editor.free()
+
+
+static func _test_remove_budget(h: TestHarness) -> void:
+	h.section("water/delete_detour")
+	var level := _level_with_river(0)
+	level.rivers = [PackedVector2Array([
+		Vector2(450, 450), Vector2(550, 450), Vector2(550, 550), Vector2(450, 550)
+	])]
+	var net := MetroNetwork.new(level)
+	var line := net.create_line()
+	line.add_stop(net.add_station(Vector2(200, 500), Shape.Kind.CIRCLE))
+	line.add_stop(net.add_station(Vector2(500, 200), Shape.Kind.TRIANGLE))
+	line.add_stop(net.add_station(Vector2(800, 500), Shape.Kind.SQUARE))
+	var editor := LineEditor.new()
+	editor.setup(net, level)
+	editor._segment_line = line
+	editor._dwell_station = line.stops[1]
+	h.eq(net.used_bridges(), 0, "绕行湖泊无需用桥")
+	editor._remove_segment_endpoint()
+	h.eq(line.stops.size(), 2, "无桥时移站自动绕湖")
+	h.check(not line.detours.is_empty() and net.used_bridges() == 0, "绕行不欠桥")
+	var before := line.geometry.points
+	editor._segment_line = line
+	editor._segment_index = 0
+	editor._apply_segment_tap()
+	h.check(before != line.geometry.points and net.used_bridges() == 0, "无桥时轻点改走湖泊另一侧")
+	editor.undo()
+	h.eq(line.geometry.points, before, "撤销恢复湖泊原侧的通道")
+	level.start_bridges = 1
+	editor._segment_line = line
+	editor._segment_index = 0
+	editor._apply_segment_tap()
+	h.check(line.detours.is_empty(), "获得桥后点击绕行段可恢复直连")
+	h.eq(net.used_bridges(), 1, "扣除直连所需的桥")
+	editor.free()
+
+
+static func _test_offset_dashes(h: TestHarness) -> void:
+	h.section("water/offset_dashes")
+	var net := MetroNetwork.new(_level_with_river(3))
+	for y in [200, 400, 600]:
+		var line := net.create_line()
+		line.add_stop(net.add_station(Vector2(200, y), Shape.Kind.CIRCLE))
+		line.add_stop(net.add_station(Vector2(800, y), Shape.Kind.SQUARE))
+	var layer := RiverDashLayer.new()
+	layer.setup(net)
+	var rows := {}
+	for dash in layer._dashes:
+		rows[roundi(dash[0].y)] = true
+	h.eq(rows.size(), 3, "三条跨河线均有虚线")
+	for i in net.lines.size():
+		var line := net.lines[i]
+		var path := line.geometry.track().points
+		h.eq(path[0], line.stops[0].pos, "不重叠的线路始终居中")
+		h.check(rows.has(roundi(path[0].y)), "跨河虚线与第 %d 条轨道对齐" % (i + 1))
+	layer.free()
 
 
 static func _test_spawner_avoids_water(h: TestHarness) -> void:

@@ -8,13 +8,19 @@ signal game_over(station: Station)
 signal week_completed(cards: Array, week: int)
 ## 到站送达：一次停靠送走若干乘客（用于飘字与音效）。
 signal passengers_delivered(station: Station, count: int)
+signal journey_finished(passenger: Passenger, station: Station)
 ## 站点第一次超过容量（红色计时环出现）。
 signal overload_started(station: Station)
+signal contract_paid(amount: int)
+signal accounts_closed(number: int, cost: int)
+signal passenger_boarded(line_id: int)
+signal train_deployed(line_id: int)
+signal passenger_transferred(station: Station)
+signal puzzle_ended(won: bool)
 
 const STEP := 1.0 / 60.0
-## 乘客选车评分：线路剩余代价为主，列车到站距离为辅。
-const BOARD_ROUTE_WEIGHT := 10.0
-const BOARD_DISTANCE_WEIGHT := 0.01
+## 换乘预报定期刷新。当前站上车则取实时车位和载客数。
+var _forecast_at := 0.0
 ## 时间换算：1 现实秒 = 1 游戏小时。
 const HOURS_PER_DAY := 24.0
 
@@ -22,6 +28,15 @@ var network: MetroNetwork
 var level: LevelData
 var spawner: StationSpawner
 var routing := Routing.new()
+const Districts := preload("res://sim/districts.gd")
+const CityDynamics := preload("res://sim/city_dynamics.gd")
+var city: CityDynamics
+var ops := preload("res://sim/operations.gd").new()
+## 开局以来按真实上车起点和最终到达站累计，换乘不重复记出行。
+var od := {}
+var mission: DispatchPuzzles
+const Campaign := preload("res://sim/campaign.gd")
+var story: Campaign
 var rng: RandomNumberGenerator
 
 ## 已过去的游戏小时（= 现实秒数）。
@@ -57,6 +72,8 @@ var inventory_interchanges: int = 0
 ## 发展模式金币（其他模式也会保持 0）
 var coins: int = 0
 var coins_earned: int = 0
+## 拖拽途中暂退的建设款，到松手后再允许用于周结和其他采购。
+var reserved_refund := 0
 ## 商店每种商品的购买次数（用于动态涨价）
 var shop_purchases := {}
 
@@ -80,19 +97,36 @@ var edit_in_progress := false
 var auto_assign_lines := true
 
 
+## 只在作者试玩自制关卡时启用。普通对局和验证副本不保留轨迹。
+var solution_history: RefCounted
+var journal := preload("res://model/construction_log.gd").new()
+var milestones := preload("res://sim/milestones.gd").new()
+
+
 func _init(p_network: MetroNetwork, p_level: LevelData, p_rng: RandomNumberGenerator) -> void:
 	network = p_network
 	level = p_level
+	city = CityDynamics.new(network)
+	city.events.enabled = level.mission_id.is_empty() and not level.sandbox
+	if level.campaign:
+		story = Campaign.new()
 	rng = p_rng
 	spawner = StationSpawner.new(level, rng)
 	_station_spawn_timer = station_interval()
 	_passenger_spawn_timer = level.passenger_spawn_start
 	_week_end_hour = level.week_seconds
 	inventory_trains = level.start_trains
+	inventory_high_speed = level.start_express
 	inventory_carriages = level.start_carriages
 	inventory_interchanges = level.start_interchanges
 	coins = maxi(level.start_coins, 0)
 	coins_earned = 0
+	if level.mission_id != "":
+		mission = DispatchPuzzles.new(level.mission_id, level.mission_spec)
+
+
+func peak_direction() -> int:
+	return city.rush(hour_of_day(), is_weekend())
 
 
 func is_development() -> bool:
@@ -122,8 +156,79 @@ func _earn_fare(passenger: Passenger, station: Station) -> void:
 			_coin_events.pop_front()
 
 
+## 普通送达、旧线收尾和撤线时就近送达统一入账。
+func _deliver(passenger: Passenger, station: Station, line_id: int) -> void:
+	ops.deliver(passenger, elapsed, line_id, fare_for(passenger, station))
+	if is_development() and passenger.origin_pos != Vector2.ZERO:
+		var origin := network.station_at(passenger.origin_pos, 1.0)
+		if origin != null and origin != station:
+			var pair := Vector2i(origin.id, station.id)
+			od[pair] = int(od.get(pair, 0)) + 1
+	if mission != null:
+		mission.refresh(network)
+		mission.count_delivery(line_id, passenger, station)
+	_earn_fare(passenger, station)
+	score += 1
+	delivered += 1
+	if story != null:
+		story.count_delivery(station)
+	if is_development():
+		journey_finished.emit(passenger, station)
+	_delivery_times.append(elapsed)
+	while not _delivery_times.is_empty() and _delivery_times[0] < elapsed - 30.0:
+		_delivery_times.pop_front()
+	if milestones.enabled:
+		milestones.deliver(self, passenger, station, line_id)
+		milestones.counters["peak"] = maxi(milestones.counters.get("peak", 0), _delivery_times.size())
+
+
+## 发展模式的轨道资本。每 2.5 公里一金币，桥梁、隧道另计施工费。
+func construction_value(survey: TerrainSurvey) -> int:
+	if not is_development() or survey == null or not survey.path.is_drawable():
+		return 0
+	var costs := survey.cost()
+	return ceili(survey.path.total_length / 250.0) + costs.x * 2 \
+		+ costs.y * (5 if level.city_id == "chongqing" else 3)
+
+
+func construction_delta(line: MetroLine, plan: TerrainSurvey) -> int:
+	if not is_development():
+		return 0
+	if line == null:
+		return construction_value(plan)
+	var delta := construction_value(plan) - construction_value(network.line_survey(line))
+	return maxi(-line.capital, delta)
+
+
+func construction_total() -> int:
+	var total := 0
+	for line in network.lines:
+		total += line.capital
+	return total
+
+
+func account_construction(delta: int) -> void:
+	if is_development() and delta != 0:
+		coins -= delta
+		ops.expense("track", delta)
+
+
+## 预览阶段只报价。松手或真实接站后才更新这条线的资本余额。
+func build_track(line: MetroLine, plan: TerrainSurvey) -> bool:
+	if line == null or not network.lines.has(line) or plan == null or plan.path == null:
+		return false
+	var delta := construction_delta(line, plan)
+	if delta > coins or not plan.allowed(network.planning_budget(line)):
+		return false
+	account_construction(delta)
+	line.capital += delta
+	line.set_routing(plan)
+	return true
+
+
 ## 商店当前价格：同一种商品每买一次，基础价 +25%，没有购买上限。
 func shop_price(item_id: String) -> int:
+	# 材料和施工分开计价。
 	return ShopCatalog.price_for(item_id, int(shop_purchases.get(item_id, 0)))
 
 
@@ -131,13 +236,18 @@ func shop_price(item_id: String) -> int:
 func purchase(item_id: String) -> bool:
 	if not is_development():
 		return false
+	if level.campaign and item_id in ["line", "bridge"]:
+		return false
 	var item := ShopCatalog.get_item(item_id)
-	if item.is_empty():
+	if item.is_empty() or (item_id == "tunnel" and level.mountain_zones.is_empty()):
+		return false
+	if item_id == "bridge" and level.rivers.is_empty() and level.start_bridges == 0:
 		return false
 	var price := shop_price(item_id)
-	if coins < price:
+	if coins - reserved_refund < price:
 		return false
 	coins -= price
+	ops.expense(item_id, price)
 	shop_purchases[item_id] = int(shop_purchases.get(item_id, 0)) + 1
 	var kind := String(item["kind"])
 	match kind:
@@ -151,6 +261,8 @@ func purchase(item_id: String) -> bool:
 			inventory_carriages += 1
 		"bridge":
 			level.start_bridges += 1
+		"tunnel":
+			level.start_tunnels += 1
 		"interchange":
 			inventory_interchanges += 1
 		_:
@@ -160,7 +272,7 @@ func purchase(item_id: String) -> bool:
 
 ## 由主循环每帧调用；speed 为倍速（倍速 = 多跑 tick，而不是放大 delta）。
 func advance(frame_delta: float, speed: float = 1.0) -> void:
-	if paused or is_over or week_pending:
+	if paused or is_over or week_pending or (story != null and story.status != ""):
 		return
 	_accum += minf(frame_delta, 0.25) * maxf(speed, 0.0)
 	var guard := 0
@@ -168,22 +280,56 @@ func advance(frame_delta: float, speed: float = 1.0) -> void:
 		tick(STEP)
 		_accum -= STEP
 		guard += 1
+		if story != null and story.status != "":
+			_accum = 0.0
+			break
 
 
 func tick(dt: float) -> void:
-	if is_over or week_pending:
+	if is_over or week_pending or (story != null and story.status != ""):
 		return
 	elapsed += dt
-	if routing.version != network.version:
-		routing.rebuild(network)
+	var incident := city.events.active
+	city.events.sync(network, elapsed)
+	if story != null and incident != city.events.active:
+		_forecast_at = 0.0
 	if auto_spawn:
 		_update_spawns(dt)
 	_auto_assign_new_lines()
+	if solution_history != null:
+		solution_history.sample(self)
+	if is_development():
+		_update_peak_service()
+	if routing.version != network.version or elapsed >= _forecast_at \
+			or routing.repair_line != city.events.repair_line():
+		routing.rebuild(network, true, city.events)
+		_forecast_at = elapsed + Routing.FORECAST_INTERVAL
 	_update_trains(dt)
+	if story != null:
+		story.ferry(self, dt)
 	_update_stations(dt)
 	if is_over:
 		return
+	if mission != null:
+		mission.tick(self, dt)
+		if mission.won or mission.timed_out:
+			is_over = true
+			puzzle_ended.emit(mission.won)
+		return
+	if is_development():
+		if elapsed - ops.last_sample >= 0.9999:
+			var opening := city.events.business_id if city.events.enabled else -1
+			Districts.grow(network, elapsed, opening)
+		ops.sample(network, elapsed)
+		var bonus := ops.award_due()
+		if bonus > 0:
+			coins += bonus
+			contract_paid.emit(bonus)
+	if level.sandbox:
+		return
 	_update_week()
+	if story != null:
+		story.tick(self)
 	if level.endless:
 		if is_development():
 			endless_best_coins_per_30s = maxf(endless_best_coins_per_30s,
@@ -196,6 +342,12 @@ func tick(dt: float) -> void:
 ## 当前游戏时刻（0~24 小时）。
 func hour_of_day() -> float:
 	return fmod(level.start_hour + elapsed, HOURS_PER_DAY)
+
+
+## 1/60 秒恰好是一游戏分钟。消除连续累加引起的 23:59 / 00:00 偏差。
+func clock_text(hours_ahead := 0) -> String:
+	var minutes := (floori(hour_of_day() * 60.0 + 0.00001) + hours_ahead * 60) % 1440
+	return "%02d:%02d" % [minutes / 60, minutes % 60]
 
 
 ## 白天 06:00~18:00；其余为夜晚（给 HUD 的时钟用）。
@@ -311,9 +463,33 @@ func camera_progress() -> float:
 
 ## 相机目标缩放：开局 2.0（近看城镇中央），城镇发展后回到 1.0（地图铺满窗口）。
 func camera_zoom_target() -> float:
-	if level.manager_mode:
+	if level.manager_mode or level.campaign:
 		return 1.0
 	return lerpf(2.0, 1.0, camera_progress())
+
+
+## 拐点可超出开局近景。按路网版本重算可见范围，避免相机因移动鼠标来回缩放。
+## 只改变取景，站点增长和其他基于车站数的规则照常推进。
+var _framed_version := -1
+var _detour_zoom := 2.0
+
+
+func framed_zoom_target() -> float:
+	var base := camera_zoom_target()
+	if base <= 1.0:
+		return base
+	if _framed_version != network.version:
+		_framed_version = network.version
+		_detour_zoom = 2.0
+		var half := level.world_size * 0.5
+		for line in network.lines:
+			for bends: PackedVector2Array in line.detours.values():
+				for point in bends:
+					var extent := (point - half).abs()
+					var horizontal := (half.x - 42.0) / maxf(1.0, extent.x)
+					var vertical := (half.y - 110.0) / maxf(1.0, extent.y)
+					_detour_zoom = minf(_detour_zoom, minf(horizontal, vertical))
+	return clampf(_detour_zoom, 1.0, base)
 
 
 ## 无尽模式指标：最近 30 秒送达的乘客总量（人 / 30 秒）。
@@ -361,9 +537,10 @@ func visible_world_rect() -> Rect2:
 
 ## 实际用于生成车站的世界矩形：相机可见范围 + 避开顶部 HUD 安全区。
 func spawn_world_rect() -> Rect2:
-	var rect := visible_world_rect()
-	var zoom := maxf(current_camera_zoom if current_camera_zoom > 0.0
-		else camera_zoom_target(), 0.01)
+	# 镜头为绕行拉远时，不能在原本尚未开放的地带提前生成新站。
+	var zoom := maxf(current_camera_zoom, camera_zoom_target())
+	var size := level.world_size / zoom
+	var rect := Rect2((level.world_size - size) * 0.5, size)
 	# 离屏幕左右/底部边缘再留一段，避免新站贴在地图/屏幕边上
 	var inset_x := minf(rect.size.x * 0.35, 140.0 / zoom)
 	var inset_y := minf(rect.size.y * 0.30, 90.0 / zoom)
@@ -539,6 +716,8 @@ func destination_weights(origin_shape: int) -> Dictionary:
 	if weights.has(origin_shape):
 		weights[origin_shape] = 0.0
 	return weights
+
+
 func total_trains_owned() -> int:
 	return inventory_trains + inventory_high_speed + network.train_count()
 
@@ -550,7 +729,7 @@ func total_carriages_owned() -> int:
 func total_interchanges_owned() -> int:
 	var upgraded := 0
 	for st in network.stations:
-		if st.capacity > 6:
+		if st.is_hub():
 			upgraded += 1
 	return inventory_interchanges + upgraded
 
@@ -560,13 +739,23 @@ func total_interchanges_owned() -> int:
 # ---------------------------------------------------------------------------
 
 func _update_week() -> void:
+	var at_boundary := elapsed + 0.000001 >= _week_end_hour
 	if level.development_mode:
-		# 发展模式用商店替代每周奖励
+		if at_boundary:
+			var paid := ops.close_week(coins - reserved_refund)
+			coins -= paid
+			_week_end_hour += maxf(level.week_seconds, 1.0)
+			week_index += 1
+			accounts_closed.emit(week_index - 1, paid)
 		return
+	if at_boundary:
+		ops.close_week(0)
 	if level.endless:
+		if at_boundary:
+			_week_end_hour += maxf(level.week_seconds, 1.0)
 		_update_endless_milestones()
 		return
-	if elapsed < _week_end_hour:
+	if not at_boundary:
 		return
 	_week_end_hour += level.week_seconds
 	pending_reward_title = ""
@@ -656,6 +845,9 @@ func apply_upgrade(card_id: String) -> void:
 			inventory_carriages += 1
 		"bridge":
 			level.start_bridges = mini(level.start_bridges + 1, level.max_bridges)
+		"tunnel":
+			if not level.mountain_zones.is_empty():
+				level.start_tunnels = mini(level.start_tunnels + 1, level.max_tunnels)
 		"interchange":
 			inventory_interchanges += 1
 		_:
@@ -675,9 +867,11 @@ func place_train(line: MetroLine, pos: Vector2, high_speed: bool = false) -> boo
 	if line.stops.size() < 2 or not line.geometry.is_drawable():
 		return false
 	if high_speed:
-		inventory_high_speed -= 1
+		if not level.unlimited:
+			inventory_high_speed -= 1
 	else:
-		inventory_trains -= 1
+		if not level.unlimited:
+			inventory_trains -= 1
 	_spawn_train_at(line, pos, high_speed)
 	return true
 
@@ -691,20 +885,46 @@ func place_carriage(pos: Vector2) -> bool:
 		return false
 	if train.carriages >= level.max_carriages:
 		return false
-	inventory_carriages -= 1
+	if not level.unlimited:
+		inventory_carriages -= 1
 	train.carriages += 1
+	if solution_history != null:
+		solution_history.mark()
 	train.refresh_capacity()
+	routing.version = -1
 	return true
 
 
-## 从库存拖一个换乘中心：放在容量 6 的车站上，容量提到 12。
+func upgrade_station(station: Station, item: String) -> bool:
+	if not is_development() or station == null or not network.stations.has(station):
+		return false
+	var price := station.upgrade_price(item)
+	if price <= 0 or price > coins - reserved_refund:
+		return false
+	match item:
+		"platform": station.platforms += 1
+		"transfer": station.transfer_level += 1
+		"capacity":
+			station.expansions += 1
+			station.capacity += 4
+	coins -= price
+	ops.expense("station", price)
+	routing.version = -1
+	return true
+
+
+## 换乘中心额外增加 6 个候车位，保留玩家已扩建的候车厅。
 func place_interchange(station: Station) -> bool:
 	if inventory_interchanges <= 0 or station == null:
 		return false
-	if station.capacity > 6:
+	if station.is_hub():
 		return false
-	inventory_interchanges -= 1
-	station.capacity = 12
+	if not level.unlimited:
+		inventory_interchanges -= 1
+	station.capacity += 6
+	if solution_history != null:
+		solution_history.mark()
+	routing.version = -1
 	return true
 
 
@@ -716,7 +936,7 @@ func _train_near(pos: Vector2) -> Train:
 		if not line.geometry.is_drawable():
 			continue
 		for train in line.trains:
-			var d := line.geometry.sample(train.dist).origin.distance_to(pos)
+			var d := train.visible_track(line).sample(train.dist).origin.distance_to(pos)
 			if d < best_dist:
 				best_dist = d
 				best = train
@@ -728,7 +948,7 @@ func _train_near(pos: Vector2) -> Train:
 	best = null
 	best_dist = INF
 	for train in line.trains:
-		var d := line.geometry.sample(train.dist).origin.distance_to(pos)
+		var d := train.visible_track(line).sample(train.dist).origin.distance_to(pos)
 		if d < best_dist:
 			best_dist = d
 			best = train
@@ -742,8 +962,8 @@ func nearest_line(pos: Vector2, max_dist: float = 24.0) -> MetroLine:
 	for line in network.lines:
 		if line.stops.size() < 2 or not line.geometry.is_drawable():
 			continue
-		var offset := line.geometry.nearest_distance(pos)
-		var d := line.geometry.sample(offset).origin.distance_to(pos)
+		var offset := line.geometry.track().nearest_distance(pos)
+		var d := line.geometry.track().sample(offset).origin.distance_to(pos)
 		if d < best_dist:
 			best_dist = d
 			best = line
@@ -752,62 +972,13 @@ func nearest_line(pos: Vector2, max_dist: float = 24.0) -> MetroLine:
 
 ## 把列车放到线路上的任意弧长位置；车头朝向距离最近的站台。
 func _place_train_at(train: Train, line: MetroLine, pos: Vector2) -> void:
-	var total := line.geometry.total_length
-	var d := clampf(line.geometry.nearest_distance(pos), 0.0, total)
-	train.dist = d
-	train.speed = 0.0
-	train.state = Train.State.MOVING
-	train.dwell_left = 0.0
-	var offsets := line.geometry.stop_offsets
-	var nearest := 0
-	var best_diff := INF
-	var loop_dir := 1
-	for i in offsets.size():
-		var diff := 0.0
-		if line.is_loop:
-			var forward := fposmod(offsets[i] - d, total) if total > 0.001 else 0.0
-			var backward := fposmod(d - offsets[i], total) if total > 0.001 else 0.0
-			diff = minf(forward, backward)
-			loop_dir = 1 if forward <= backward else -1
-		else:
-			diff = absf(offsets[i] - d)
-		if diff < best_diff:
-			best_diff = diff
-			nearest = i
-	if line.is_loop and line.stops.size() >= 3:
-		# 环线也允许双向：按最近站台决定先往哪边开，后续保持该方向
-		if best_diff <= 1.0:
-			loop_dir = 1
-			nearest = (nearest + 1) % line.stops.size()
-		train.dir = loop_dir
-		train.target_index = nearest
-		var target := offsets[nearest]
-		if train.dir > 0 and target <= d:
-			target += total
-		elif train.dir < 0 and target >= d:
-			target -= total
-		train.target_dist = target
-		return
-	var station_offset := offsets[nearest]
-	if absf(station_offset - d) < 1.0:
-		# 正好落在站上：朝向下一站（末站则朝前一站）
-		if nearest < line.stops.size() - 1:
-			train.dir = 1
-			train.target_index = nearest + 1
-			train.target_dist = offsets[nearest + 1]
-		else:
-			train.dir = -1
-			train.target_index = nearest - 1
-			train.target_dist = offsets[nearest - 1]
-	else:
-		train.dir = 1 if station_offset > d else -1
-		train.target_index = nearest
-		train.target_dist = station_offset
+	train.deployment = pos
+	train.place_on_line(line, pos)
 
 
 func _roll_cards() -> Array[Dictionary]:
 	var pool: Array[Dictionary] = []
-	if network.lines.size() < level.max_lines:
+	if level.start_lines < level.max_lines:
 		var line_card := UpgradeCards.get_card("line").duplicate()
 		line_card["weight"] = line_reward_weight()
 		pool.append(line_card)
@@ -816,8 +987,10 @@ func _roll_cards() -> Array[Dictionary]:
 		pool.append(UpgradeCards.get_card("express"))
 	if total_carriages_owned() < level.max_carriages * 3:
 		pool.append(UpgradeCards.get_card("carriage"))
-	if level.start_bridges < level.max_bridges:
+	if not level.rivers.is_empty() and level.start_bridges < level.max_bridges:
 		pool.append(UpgradeCards.get_card("bridge"))
+	if not level.mountain_zones.is_empty() and level.start_tunnels < level.max_tunnels:
+		pool.append(UpgradeCards.get_card("tunnel"))
 	if total_interchanges_owned() < level.max_interchanges and _interchange_station() != null:
 		pool.append(UpgradeCards.get_card("interchange"))
 
@@ -839,7 +1012,7 @@ func line_reward_weight() -> float:
 ## 容量 6 的车站（换乘中心的目标）。
 func _interchange_station() -> Station:
 	for st in network.stations:
-		if st.capacity <= 6:
+		if not st.is_hub():
 			return st
 	return null
 
@@ -868,9 +1041,12 @@ func _update_spawns(dt: float) -> void:
 		if _station_spawn_timer <= 0.0:
 			_station_spawn_timer = station_interval()
 			spawner.spawn_rect = spawn_world_rect()
-			spawner.try_spawn(network, station_shape_weights())
+			var anchor := Districts.anchor(network, rng) if is_development() else null
+			var opened := spawner.try_spawn(network, station_shape_weights(), anchor)
+			if opened != null:
+				opened.opened_at = elapsed
 
-	if network.stations.is_empty():
+	if network.stations.is_empty() or (level.sandbox and level.sandbox_flow == 0):
 		return
 	_passenger_spawn_timer -= dt
 	if _passenger_spawn_timer > 0.0:
@@ -880,8 +1056,50 @@ func _update_spawns(dt: float) -> void:
 
 
 func _passenger_interval() -> float:
-	var t: float = clampf(elapsed / maxf(level.passenger_ramp_seconds, 1.0), 0.0, 1.0)
-	return lerpf(level.passenger_spawn_start, level.passenger_spawn_end, t)
+	return 60.0 / maxf(demand_per_minute(), 0.000001)
+
+
+## 预测使用与实际发客相同的函数，只固定当前站数，不消耗任何随机数。
+func demand_per_minute(seconds_ahead: float = 0.0) -> float:
+	if level.sandbox:
+		return level.sandbox_flow
+	var time := elapsed + seconds_ahead
+	var t := clampf(time / maxf(level.passenger_ramp_seconds, 1.0), 0.0, 1.0)
+	var rate := 60.0 / maxf(lerpf(level.passenger_spawn_start, level.passenger_spawn_end, t), 0.1)
+	if level.mission_id != "":
+		return rate
+	var count := float(network.stations.size())
+	# 城市在第 420 秒之后仍会扩张。管理开局有 40 站，先给玩家一段布线时间。
+	var growth := 0.10 * smoothstep(3.0, 19.0, count) + 0.54 * smoothstep(18.0, 60.0, count)
+	if level.manager_mode:
+		growth *= smoothstep(0.0, 210.0, time)
+	var hour := fposmod(level.start_hour + time, HOURS_PER_DAY)
+	var weekend := int(floor(time / HOURS_PER_DAY)) % 7 >= 5
+	var tide := demand_tide(hour, weekend)
+	return rate * (1.0 + growth) * level.demand_scale * tide * (1.0 if level.campaign else city.events.demand_factor(time))
+
+
+func demand_tide(hour: float, weekend: bool) -> float:
+	var rush := _bell(hour, 8.0, 2.0) + _bell(hour, 18.0, 2.2)
+	var night := _bell(hour, 2.5, 3.6) + _bell(hour, 26.5, 3.6)
+	if weekend:
+		return level.weekend_scale * (0.93 + 0.20 * _bell(hour, 14.0, 4.0) - 0.16 * night)
+	return 1.0 + level.rush_strength * (rush - 0.16) - 0.18 * night
+
+
+## 换乘本身已经带来客流。新客主要看地标，不再按每接一条线翻倍。
+func origin_weight(station: Station) -> float:
+	if station.closed:
+		return 0.0
+	var links := station.line_ids.size()
+	var access := 0.66 if links == 0 else 1.0 + 0.05 * float(mini(links - 1, 3))
+	access *= lerpf(0.28, 1.0, smoothstep(0.0, 54.0, elapsed - station.opened_at))
+	var peak := peak_direction()
+	if is_development():
+		access *= Districts.origin_factor(station, hour_of_day(), is_weekend(), peak)
+	if level.urban:
+		access *= Districts.attraction(Districts.site(level, station.id), hour_of_day(), is_weekend(), peak, true)
+	return access * origin_activity(station.shape) * city.origin_factor(station, peak)
 
 
 ## 按"地标活跃度"选起点，再按该地标类型在当前时段的出行规律选目的地：
@@ -893,7 +1111,7 @@ func _spawn_passenger() -> void:
 	var station_weights: Array[float] = []
 	var total := 0.0
 	for st in stations:
-		var weight := (1.0 + st.line_ids.size() * 2.0) * origin_activity(st.shape)
+		var weight := origin_weight(st)
 		station_weights.append(weight)
 		total += weight
 	if total <= 0.0:
@@ -906,9 +1124,24 @@ func _spawn_passenger() -> void:
 			chosen = stations[i]
 			break
 
+	var exact := Districts.site_destination(network, chosen, hour_of_day(), is_weekend(), peak_direction(), rng)
+	if exact == null:
+		exact = city.destination(chosen, peak_direction(), rng)
+	if exact != null and exact.closed:
+		exact = null
+	if exact == null and is_development():
+		exact = Districts.destination(network, chosen, is_weekend(), peak_direction(), rng)
+	if exact != null:
+		var traveler := Passenger.new(exact.shape, elapsed, chosen.pos)
+		traveler.destination_id = exact.id
+		chosen.waiting.append(traveler)
+		ops.generated += 1
+		return
+
 	var counts := {}
 	for st in stations:
-		counts[st.shape] = int(counts.get(st.shape, 0)) + 1
+		if not st.closed:
+			counts[st.shape] = int(counts.get(st.shape, 0)) + 1
 	var destination := destination_weights(chosen.shape)
 	var shapes: Array[int] = []
 	var shape_weights: Array[float] = []
@@ -939,6 +1172,7 @@ func _spawn_passenger() -> void:
 		pick -= shape_weights[i]
 		if pick <= 0.0:
 			chosen.waiting.append(Passenger.new(shapes[i], elapsed, chosen.pos))
+			ops.generated += 1
 			return
 
 
@@ -968,12 +1202,131 @@ func _auto_assign_new_lines() -> void:
 			continue
 		_auto_lines[line.id] = true
 		if inventory_trains > 0:
-			inventory_trains -= 1
+			if not level.unlimited:
+				inventory_trains -= 1
 			_spawn_train_at(line, line.stops[0].pos)
 	# 编辑手势结束后，失效线路自动取消并释放颜色
 	for line in _invalid_lines:
 		_auto_lines.erase(line.id)
 		network.remove_line(line)
+
+
+const Schedule := preload("res://sim/schedule.gd")
+
+
+func set_section(line: MetroLine, train: Train, start: Station = null, end: Station = null) -> bool:
+	if line == null or train == null or not line.trains.has(train):
+		return false
+	var spec := Schedule.read(line)
+	if not spec.sections.has(train.id):
+		return false
+	var span := Train.FULL
+	if start != null or end != null:
+		if not line.stops.has(start) or not line.stops.has(end) or line.index_of(start) >= line.index_of(end):
+			return false
+		if start != line.stops[0] or end != line.stops[-1]:
+			span = Vector2i(start.id, end.id)
+	spec.sections[train.id] = span
+	return Schedule.apply(self, spec)
+
+
+func set_service(line: MetroLine, pattern: String) -> bool:
+	if not is_development() or line == null or not network.lines.has(line) or pattern not in MetroLine.SERVICES:
+		return false
+	line.service = pattern
+	routing.version = -1
+	return true
+
+
+func toggle_skip(line: MetroLine, station: Station) -> bool:
+	if not is_development() or line == null or not network.lines.has(line) or not line.can_skip(station):
+		return false
+	var i := line.skip_ids.find(station.id)
+	if i < 0:
+		line.skip_ids.append(station.id)
+	else:
+		line.skip_ids.remove_at(i)
+	return set_service(line, "custom")
+
+
+func set_peak_service(line: MetroLine, value: bool) -> bool:
+	if not is_development() or line == null or not network.lines.has(line):
+		return false
+	line.peak_enabled = value
+	if not value:
+		line.tide = 0
+		if Schedule.sync_priority(line, 0):
+			routing.version = -1
+	return true
+
+
+func _update_peak_service() -> void:
+	var peak := peak_direction()
+	for line in network.lines:
+		if Schedule.ensure_full(line):
+			routing.version = -1
+		if Schedule.sync_priority(line, peak):
+			routing.version = -1
+		var extra: Train
+		for train in line.trains:
+			if train.peak_extra:
+				extra = train
+				break
+		var window := day_index() * 2 + int(peak < 0)
+		if extra == null:
+			if peak == 0 or not line.peak_enabled or inventory_trains <= 0 or not line.has_service():
+				continue
+			if line.priority != 0 and line.tide_window == window:
+				continue
+			var start := _peak_origin(line) if line.priority == 0 else line.stops[0 if line.priority > 0 else -1]
+			if place_train(line, start.pos):
+				var vehicle: Train = line.trains.back()
+				vehicle.peak_extra = true
+				vehicle.duty = line.priority
+				if vehicle.duty != 0:
+					line.tide_window = window
+			continue
+		if line.peak_enabled:
+			if extra.duty != 0:
+				var terminal := line.stops.size() - 1 if extra.duty > 0 else 0
+				if extra.state != Train.State.DWELL or extra.stop_index != terminal \
+						or not extra.stop_actions.is_empty() or extra.dwell_left > STEP + 0.000001:
+					continue
+			elif peak != 0:
+				continue
+		if not extra.relocating and not extra.legacy_active:
+			# 不把载客列车直接从线路上抹掉。沿运行方向驶至下一站，清客后归还车辆。
+			_clear_stop(extra, line)
+			extra.relocating = true
+			extra.relocate_line_id = -1
+			extra.relocate_docked = false
+			routing.version = -1
+			if extra.state == Train.State.DWELL:
+				_unload_for_relocation(extra, line, extra.stop_index)
+			elif extra.line_version != line.version:
+				_replan_relocation(extra, line)
+
+
+## 兼顾候车压力和离前车的距离，避免加班车与原班次在同一点投放。
+func _peak_origin(line: MetroLine) -> Station:
+	var best := -INF
+	var origin := line.stops[0]
+	for i in line.stops.size():
+		var st := line.stops[i]
+		var distance := line.geometry.total_length
+		for train in line.trains:
+			if train.legacy_active or train.relocating:
+				continue
+			var gap := absf(line.geometry.stop_offsets[i] - train.dist)
+			if line.is_loop:
+				gap = minf(gap, line.geometry.total_length - gap)
+			distance = minf(distance, gap)
+		var pressure := float(st.waiting.size()) / st.capacity
+		var score := minf(5.0, distance / 155.0) + 3.0 * pressure
+		if score > best:
+			best = score
+			origin = st
+	return origin
 
 
 func _spawn_train_at(line: MetroLine, pos: Vector2, high_speed: bool = false) -> void:
@@ -985,9 +1338,13 @@ func _spawn_train_at(line: MetroLine, pos: Vector2, high_speed: bool = false) ->
 	train.high_speed = high_speed
 	train.carriages = 0
 	train.refresh_capacity()
+	routing.version = -1
 	line.trains.append(train)
 	_place_train_at(train, line, pos)
-	# 正好放在站点上：立即停靠一次，自动配车/拖到站台都能马上上下客
+	if solution_history != null:
+		solution_history.mark()
+	train_deployed.emit(line.id)
+	# 首次上下客统一留到运营帧。届时全网已配车，暂停规划时也不会改变候车队列。
 	var nearest := 0
 	var best_diff := INF
 	for i in line.geometry.stop_offsets.size():
@@ -997,26 +1354,19 @@ func _spawn_train_at(line: MetroLine, pos: Vector2, high_speed: bool = false) ->
 			nearest = i
 	if best_diff <= 1.0:
 		train.stop_index = nearest
-		train.speed = 0.0
-		_begin_stop(train, line, line.stops[nearest])
-		train.state = Train.State.DWELL
+		train.target_index = nearest
+		train.target_dist = train.dist
 
 
 ## 玩家主动取消整条线路（或线路失效）：把列车/车厢退回库存并移除线路。
 ## 返回退回的列车数量。
-func cancel_line(line: MetroLine) -> int:
+func cancel_line(line: MetroLine, refund := true) -> int:
 	if line == null or not network.lines.has(line):
 		return 0
-	var returned := 0
-	for train in line.trains:
-		_rescue_riders(train, line)
-		if train.high_speed:
-			inventory_high_speed += 1
-		else:
-			inventory_trains += 1
-		inventory_carriages += train.carriages
-		returned += 1
-	line.trains.clear()
+	var returned := line.trains.size()
+	if refund:
+		account_construction(-line.capital)
+	_drop_trains(line)
 	_auto_lines.erase(line.id)
 	network.remove_line(line)
 	return returned
@@ -1026,8 +1376,11 @@ func _drop_trains(line: MetroLine) -> void:
 	if line.trains.is_empty():
 		return
 	for train in line.trains:
+		_clear_stop(train, line)
 		_rescue_riders(train, line)
 		# 线被编辑到不足两站而失效时，列车不能凭空消失，退回库存
+		if level.unlimited:
+			continue
 		if train.high_speed:
 			inventory_high_speed += 1
 		else:
@@ -1039,23 +1392,93 @@ func _drop_trains(line: MetroLine) -> void:
 func _rescue_riders(train: Train, line: MetroLine) -> void:
 	if train.riders.is_empty():
 		return
-	if not line.geometry.is_drawable():
-		return
-	var pos: Vector2 = line.geometry.sample(train.dist).origin
-	var target := network.nearest_station(pos)
+	# 删站后线路可能只剩一站，此时用列车实际行驶的旧几何找回乘客。
+	var path := train.legacy_geometry if train.legacy_active else line.geometry
+	if path == null or not path.is_drawable():
+		path = line.edit_legacy_geometry
+	var target: Station = null
+	if path != null and path.is_drawable():
+		target = network.nearest_station(path.sample(train.dist).origin)
+	elif not line.stops.is_empty():
+		target = line.stops[0]
 	if target == null:
 		return
+	_unload_riders(train, target)
+
+
+## 删线或调车放客后，已到目的地的乘客不再困在同形状站点。
+func _unload_riders(train: Train, station: Station) -> void:
+	var arrivals := 0
 	for passenger in train.riders:
-		target.waiting.append(passenger)
+		if passenger.arrived_at(station):
+			_deliver(passenger, station, train.line_id if train.relocating else -1)
+			arrivals += 1
+		else:
+			passenger.queued_at = elapsed
+			passenger.transfers += 1
+			ops.transfers += 1
+			station.waiting.append(passenger)
 	train.riders.clear()
+	if arrivals > 0:
+		passengers_delivered.emit(station, arrivals)
 
 
 func _update_trains(dt: float) -> void:
+	# 调车完成时会从原线删除并加入目标线。把这些车放到第二轮，保证每车每帧只走一次。
+	var relocating: Array[Train] = []
 	for line in network.lines:
 		if line.stops.size() < 2 or not line.geometry.is_drawable():
 			continue
 		for train in line.trains:
-			_update_train(train, line, dt)
+			if train.relocating:
+				relocating.append(train)
+			else:
+				_update_train(train, line, dt)
+	for train in relocating:
+		var line := network.line_by_id(train.line_id)
+		if line != null and line.trains.has(train):
+			_update_relocating_train(train, line, dt)
+
+
+## 开放线路把去程、回程展开成一圈，环线只与同向列车比较。
+## 间距失衡时跟车提前缓行并在站内短候。即使同时投放，较早的车也能先走。
+static func spacing_factor(train: Train, line: MetroLine) -> float:
+	var length := line.geometry.total_length
+	if line.trains.size() < 2 or length < 1.0:
+		return 1.0
+	var origin := 0.0
+	if train.section != Train.FULL:
+		var span := line.bounds(train.section)
+		origin = line.geometry.stop_offsets[span.x]
+		length = line.geometry.stop_offsets[span.y] - origin
+		if train.dist < origin or train.dist > origin + length or length < 1.0:
+			return 1.0
+	var cycle := length if line.is_loop else 2.0 * length
+	var ahead := cycle
+	var behind := cycle
+	var count := 1
+	for other in line.trains:
+		if other == train or other.legacy_active or other.relocating:
+			continue
+		if (line.is_loop and train.dir != other.dir) or train.section != other.section:
+			continue
+		if (train.duty != 0 or other.duty != 0) and other.dir != train.dir:
+			continue
+		count += 1
+		var gap := fposmod((other.dist - origin) * other.dir - (train.dist - origin) * train.dir, cycle)
+		if gap < 0.001 or cycle - gap < 0.001:
+			gap = cycle if other.id > train.id else 0.0
+		ahead = minf(ahead, gap)
+		behind = minf(behind, cycle - gap)
+	if count == 1:
+		return 1.0
+	var ideal := cycle / count
+	var balance := (behind - ahead) / ideal
+	var cap := clampf(1.0 - 0.34 * balance, 0.30, 1.0)
+	var safe := minf(ideal * 0.50, 95.0 + 26.0 * train.carriages)
+	if ahead < safe:
+		cap = minf(cap, maxf(0.0, (ahead - safe * 0.24) / (safe * 0.76)))
+	return cap
 
 
 func _update_train(train: Train, line: MetroLine, dt: float) -> void:
@@ -1078,12 +1501,24 @@ func _update_train(train: Train, line: MetroLine, dt: float) -> void:
 			if train.stop_index >= 0 and train.stop_index < line.stops.size() else null
 		if station != null and not train.stop_actions.is_empty():
 			train.action_timer -= dt
-			if train.action_timer <= 0.0:
+			if train.action_timer <= 0.000001:
 				_perform_next_stop_action(train, station)
 				train.action_timer += train.action_interval
 		train.dwell_left -= dt
-		if train.dwell_left <= 0.0 and train.stop_actions.is_empty():
-			_depart(train, line)
+		if train.dwell_left <= 0.000001 and train.stop_actions.is_empty():
+			if train.duty != 0 and train.stop_index == (line.stops.size() - 1 if train.duty > 0 else 0):
+				return
+			if line.headway > 0:
+				if Schedule.held(train, line, elapsed):
+					return
+				if train.ready_since >= 0.0 and elapsed - train.ready_since > 0.3 and station != null and not station.waiting.is_empty():
+					# 候发期间新到站的乘客也可上车。
+					train.ready_since = elapsed
+					_begin_stop(train, line, station)
+					if train.dwell_left > 0.0:
+						return
+			if train.dwell_left <= -1.5 or spacing_factor(train, line) >= 0.62:
+				_depart(train, line)
 		return
 
 	var delta := _target_gap(train)
@@ -1091,13 +1526,10 @@ func _update_train(train: Train, line: MetroLine, dt: float) -> void:
 		_arrive(train, line)
 		return
 	# 目标速度：最高速 / 前方弯道限速 / 需要停站时的刹车曲线，取最小
-	var desired := train.speed_limit()
-	var lookahead := train.speed * train.speed / (2.0 * Train.DECEL) + 40.0
-	for entry in line.geometry.curve_entries_ahead(train.dist, train.dir, lookahead):
-		var limit := entry.y * train.speed_limit()
-		var allowed := sqrt(limit * limit + 2.0 * Train.DECEL * maxf(entry.x, 0.0))
-		desired = minf(desired, allowed)
-	if _need_stop(train, line) or _is_terminal(train, line):
+	var desired := _track_speed(train, line.geometry) * spacing_factor(train, line)
+	# 刹车窗外即使需要停车，目标限速也不会低于最高车速。
+	var braking_distance := desired * desired / (2.0 * Train.DECEL) + 4.0
+	if delta <= braking_distance and (_is_terminal(train, line) or _need_stop(train, line)):
 		desired = minf(desired, sqrt(maxf(2.0 * Train.DECEL * delta, 0.0)))
 
 	# 速度不能突变：只按 ACCEL / DECEL 变化
@@ -1115,15 +1547,40 @@ func _update_train(train: Train, line: MetroLine, dt: float) -> void:
 		train.dist += float(train.dir) * step
 
 
+## 正常运营、临时改线和换线下客都遵守同一套城市与弯道限速。
+func _track_speed(train: Train, geometry: LineGeometry) -> float:
+	var desired := train.speed_limit() * (level.express_bonus if train.high_speed else 1.0)
+	if level.city_id == "chongqing" and network.is_mountain(geometry.sample(train.dist).origin):
+		desired *= 0.70
+	var service_line := network.line_by_id(train.line_id)
+	if service_line != null and service_line.limited(train):
+		desired *= MetroLine.LIMITED_SPEED
+	desired *= city.events.speed_factor(train, geometry.total_length if geometry.is_loop_geometry else 0.0)
+	if geometry.curve_entries.is_empty():
+		return desired
+	var lookahead := train.speed * train.speed / (2.0 * Train.DECEL) + 40.0
+	for entry in geometry.curve_entries_ahead(train.dist, train.dir, lookahead):
+		var limit := entry.y * train.speed_limit()
+		var allowed := sqrt(limit * limit + 2.0 * Train.DECEL * maxf(entry.x, 0.0))
+		desired = minf(desired, allowed)
+	return desired
+
+
 ## 到下一个目标站还有多远（正值；环线 target 可能已加大过全长）。
 func _target_gap(train: Train) -> float:
 	return (train.target_dist - train.dist) * float(train.dir)
 
 
-## 到站：需要停车就上下客并停 0.5s×人数；无人上下车则保持速度直接驶过。
+## 到站时按当前停站表、乘客需求和站台设施决定是否停靠。
 func _arrive(train: Train, line: MetroLine) -> void:
 	train.stop_index = train.target_index
 	var station: Station = line.stops[train.stop_index]
+	var serving := not station.closed and not line.skips(train, train.target_index) and line.carries(train, train.stop_index,
+		line.departure_direction(train, train.stop_index, train.dir))
+	if serving:
+		station.last_visit = elapsed
+	if serving and train.is_full() and not station.waiting.is_empty():
+		station.last_full = elapsed
 	var terminal := _is_terminal(train, line)
 	var needed := _need_stop(train, line)
 	if line.is_loop and line.geometry.total_length > 0.001:
@@ -1141,11 +1598,14 @@ func _arrive(train: Train, line: MetroLine) -> void:
 func _is_terminal(train: Train, line: MetroLine) -> bool:
 	if line.is_loop:
 		return false
-	return train.target_index == 0 or train.target_index == line.stops.size() - 1
+	var span := line.bounds(train.section)
+	return train.target_index == span.x or train.target_index == span.y
 
 
 ## 从"当前站 + 方向"取下一个停靠站的站序；到端点时自动反向（对应掉头）。
-func _next_station_index(line: MetroLine, station_index: int, dir: int) -> int:
+func _next_station_index(line: MetroLine, station_index: int, dir: int, train: Train = null) -> int:
+	if train != null and not line.is_loop:
+		dir = line.departure_direction(train, station_index, dir)
 	if line.is_loop and line.stops.size() >= 3:
 		var step := 1 if dir >= 0 else -1
 		return posmod(station_index + step, line.stops.size())
@@ -1161,68 +1621,102 @@ func _next_station_index(line: MetroLine, station_index: int, dir: int) -> int:
 func _need_stop(train: Train, line: MetroLine) -> bool:
 	if train.target_index < 0 or train.target_index >= line.stops.size():
 		return true
-	return _station_activity(train, line, train.target_index) > 0
-
-
-func _station_activity(train: Train, line: MetroLine, station_index: int) -> int:
+	var station_index := train.target_index
 	var station: Station = line.stops[station_index]
-	var next_index := _next_station_index(line, station_index, train.dir)
-	var next_id := -1 if next_index < 0 else line.stops[next_index].id
-	var alight := 0
-	for passenger in train.riders:
-		if passenger.target_shape == station.shape:
-			alight += 1
-			continue
-		if next_id < 0:
-			alight += 1
-			continue
-		var stay := routing.stay_cost(train.line_id, station.id, next_id, passenger.target_shape)
-		var leave := routing.board_cost(station.id, passenger.target_shape)
-		if stay > leave:
-			alight += 1
-	var activity := alight
-	var capacity_left := train.capacity - (train.riders.size() - alight)
-	if capacity_left > 0 and next_id >= 0:
-		for waiting in station.waiting:
-			if _passenger_should_board(train, line, station, waiting, next_id):
-				activity += 1
-				capacity_left -= 1
-				if capacity_left <= 0:
-					break
-	return activity
-
-
-## 乘客是否上当前列车：把“剩余线路代价”和“其他列车到站距离”一起打分。
-## 环线上如果首选方向的列车还很远，反方向列车可能因距离优势被选中。
-func _passenger_should_board(train: Train, line: MetroLine, station: Station,
-		passenger: Passenger, next_departure: int) -> bool:
-	var current_route := routing.stay_cost(line.id, station.id, next_departure,
-		passenger.target_shape)
-	if current_route >= Routing.INF * 0.5:
+	if station.closed:
 		return false
-	var best_alt := Routing.INF
-	for other_line in network.lines:
-		var idx := other_line.stops.find(station)
-		if idx < 0:
+	if not line.carries(train, station_index, line.departure_direction(train, station_index, train.dir)):
+		return not train.riders.is_empty()
+	if line.headway > 0 and line.hold_time(train, station_index, elapsed) > 0.00001:
+		return true
+	if line.skips(train, station_index):
+		# 修改停站表或撤走慢车后，车上的既有乘客仍可在原目的站下车。
+		for passenger in train.riders:
+			if passenger.arrived_at(station):
+				return true
+		return false
+	var next_index := _next_station_index(line, station_index, train.dir, train)
+	var next_id := -1 if next_index < 0 else line.stops[next_index].id
+	for passenger in train.riders:
+		if passenger.arrived_at(station) or next_id < 0:
+			return true
+		var stay := routing.stay_cost(train.line_id, station.id, next_id, passenger.route_key(), line.limited(train), train.section)
+		var leave := routing.board_cost(station.id, passenger.route_key())
+		if stay > leave:
+			return true
+	if train.is_full() or next_id < 0:
+		return false
+	# 一次预测中每个目的地最多查一次，定向通勤客按具体站点区分。
+	var checked := {}
+	for waiting in station.waiting:
+		var key := waiting.route_key()
+		if checked.has(key):
 			continue
+		checked[key] = true
+		if _passenger_should_board(train, line, station, waiting, next_id, checked):
+			return true
+	return false
+
+
+## 已到站的车不再收候车时间，对其他列车按驶来的实际方向和载客率计时。
+func _passenger_should_board(train: Train, line: MetroLine, station: Station,
+		passenger: Passenger, next_departure: int, batch := {}) -> bool:
+	var target := passenger.route_key()
+	var limited := line.limited(train)
+	if next_departure < 0 or (limited and line.skips_in(line.stops.find(station), train.section)):
+		return false
+	var ride := routing.stay_cost(line.id, station.id, next_departure, target, limited, train.section)
+	if ride >= Routing.INF * 0.5:
+		return false
+	# 避免上错方向，到下一站掉头换回来。环线的另一向可能同样可达。
+	var best := routing.board_cost(station.id, target)
+	if (not line.is_loop or limited) and ride > best + 0.01:
+		return false
+	var score := ride + Routing.load_penalty(train.riders.size(), train.capacity)
+	# 同一列车在一次停站决策中，所有候车人的备选班次与预计等车时间完全相同。
+	if not batch.has("arrivals"):
+		batch["arrivals"] = _alternatives(train, station)
+	for option in batch["arrivals"]:
+		var alt := routing.stay_cost(option[0], station.id, option[1], target, option[2], option[5])
+		if alt + option[3] + option[4] + 0.05 < score:
+			return false
+	return true
+
+
+func _alternatives(train: Train, station: Station) -> Array:
+	var choices := []
+	for line_id in station.line_ids:
+		var other_line := network.line_by_id(line_id)
+		var index := other_line.stops.find(station)
 		for other in other_line.trains:
-			if other == train:
+			if other == train or other.relocating or other.legacy_active or other.is_full():
 				continue
-			var next_idx := _next_station_index(other_line, idx, other.dir)
-			if next_idx < 0:
-				continue
-			var next_id := other_line.stops[next_idx].id
-			var route := routing.stay_cost(other_line.id, station.id, next_id,
-				passenger.target_shape)
-			if route >= Routing.INF * 0.5:
+			if other_line.skips(other, index):
 				continue
 			var distance := _train_distance_to_station(other, other_line, station)
-			if distance >= Routing.INF * 0.5:
+			var direction := other.dir
+			if not other_line.is_loop:
+				var gap := other_line.geometry.stop_offsets[index] - other.dist
+				if gap * direction < -0.01:
+					direction *= -1
+			direction = other_line.departure_direction(other, index, direction)
+			if not other_line.carries(other, index, direction):
 				continue
-			var score := route * BOARD_ROUTE_WEIGHT + distance * BOARD_DISTANCE_WEIGHT
-			best_alt = minf(best_alt, score)
-	var current_score := current_route * BOARD_ROUTE_WEIGHT
-	return current_score <= best_alt + 0.01
+			var k := _next_station_index(other_line, index, direction, other)
+			if k < 0:
+				continue
+			var limited := other_line.limited(other)
+			var speed := other.speed_limit() * (level.express_bonus if other.high_speed else 1.0)
+			if limited:
+				speed *= MetroLine.LIMITED_SPEED
+			var wait := distance / speed
+			if distance > 0.1:
+				wait += maxf(other.dwell_left, 0.0)
+			if other_line.headway > 0:
+				wait = maxf(wait, other_line.hold_time(other, index, elapsed))
+			choices.append([other_line.id, other_line.stops[k].id, limited, wait,
+				Routing.load_penalty(other.riders.size(), other.capacity), other.section])
+	return choices
 
 
 ## 列车沿当前方向到某站的沿线距离（线路弧长，不是直线距离）。
@@ -1233,19 +1727,29 @@ func _train_distance_to_station(train: Train, line: MetroLine, station: Station)
 	var target := line.geometry.stop_offsets[idx]
 	var total := line.geometry.total_length
 	if train.state == Train.State.DWELL and train.stop_index == idx:
-		return 0.0
+		var direction := line.departure_direction(train, idx, train.dir)
+		return 0.0 if line.carries(train, idx, direction) else Routing.INF
 	if line.is_loop and total > 0.001:
 		if train.dir >= 0:
 			return fposmod(target - train.dist, total)
 		return fposmod(train.dist - target, total)
-	# 开放线路：沿当前方向开到端点后掉头再折返，不能直接用两点的直线距离
+	# 开放线路按本车实际折返站测距。交路外的车站不会有这列车。
+	var origin := 0.0
+	if train.section != Train.FULL:
+		var span := line.bounds(train.section)
+		if idx < span.x or idx > span.y:
+			return Routing.INF
+		origin = line.geometry.stop_offsets[span.x]
+		total = line.geometry.stop_offsets[span.y]
+		if train.dist < origin or train.dist > total:
+			return absf(train.dist - target)
 	if train.dir >= 0:
 		if target >= train.dist:
 			return target - train.dist
 		return (total - train.dist) + (total - target)
 	if target <= train.dist:
 		return train.dist - target
-	return train.dist + target
+	return train.dist + target - 2.0 * origin
 
 
 func _depart(train: Train, line: MetroLine) -> void:
@@ -1264,38 +1768,40 @@ func _depart(train: Train, line: MetroLine) -> void:
 			target -= line.geometry.total_length
 		train.target_dist = target
 		train.state = Train.State.MOVING
+		line.record_departure(train, elapsed)
 		return
+	train.dir = line.departure_direction(train, train.stop_index, train.dir)
 	var next := train.stop_index + train.dir
-	if next < 0 or next >= line.stops.size():
-		train.dir = -train.dir
-		next = train.stop_index + train.dir
 	if next < 0 or next >= line.stops.size():
 		return
 	train.target_index = next
 	train.target_dist = line.geometry.stop_offsets[next]
 	train.state = Train.State.MOVING
+	line.record_departure(train, elapsed)
 
 
-## 到站：先下（含送达/换乘），再上；把每个动作排进 0.5s 队列逐个执行。
+## 先下后上，按站台数分批处理，批次间隔由车站设施决定。
 func _begin_stop(train: Train, line: MetroLine, station: Station) -> void:
 	var next_departure := _next_departure_station_id(train, line)
 	train.stop_actions.clear()
-	# 换乘枢纽的上下客更快：每人 0.3s，普通站 0.5s
-	var interval := Train.DWELL_PER_PASSENGER_INTERCHANGE if station.capacity > 6 \
-		else Train.DWELL_PER_PASSENGER
+	if station.closed:
+		train.dwell_left = 0.0
+		station.boarding = false
+		return
+	var interval := station.service_interval()
 	train.action_interval = interval
 	train.action_timer = interval
 	station.boarding = false
 
 	var staying: Array[Passenger] = []
 	for passenger in train.riders:
-		if passenger.target_shape == station.shape:
+		if passenger.arrived_at(station):
 			train.stop_actions.append({"kind": "deliver", "passenger": passenger})
 			continue
 		# 继续坐 vs 下车换乘：取剩余代价更小的那条路
-		var stay := routing.stay_cost(train.line_id, station.id, next_departure, passenger.target_shape)
-		var leave := routing.board_cost(station.id, passenger.target_shape)
-		if stay <= leave:
+		var stay := routing.stay_cost(train.line_id, station.id, next_departure, passenger.route_key(), line.limited(train), train.section)
+		var leave := routing.board_cost(station.id, passenger.route_key())
+		if next_departure >= 0 and stay <= leave and (train.section == Train.FULL or stay < Routing.INF * 0.5):
 			staying.append(passenger)
 		else:
 			train.stop_actions.append({"kind": "transfer", "passenger": passenger})
@@ -1303,53 +1809,67 @@ func _begin_stop(train: Train, line: MetroLine, station: Station) -> void:
 	# 先下后上：容量按"下完客后仍在车上的人"预留
 	var capacity_left := train.capacity - staying.size()
 	if capacity_left > 0 and not station.waiting.is_empty():
+		var claimed := _claimed_boardings(train, station)
+		var can_board := {}
 		for passenger in station.waiting:
 			if capacity_left <= 0:
 				break
-			if _passenger_claimed_elsewhere(passenger, train):
-				continue
-			var choice := routing.next_for(station.id, passenger.target_shape)
-			if not choice.is_empty() \
-					and int(choice["line"]) == train.line_id \
-					and int(choice["station"]) == next_departure:
-				train.stop_actions.append({"kind": "board", "passenger": passenger})
-				capacity_left -= 1
-			elif _passenger_should_board(train, line, station, passenger, next_departure):
+			var shape := passenger.route_key()
+			if not can_board.has(shape):
+				can_board[shape] = _passenger_should_board(train, line, station, passenger, next_departure, can_board)
+			if can_board[shape] and not claimed.has(passenger):
 				train.stop_actions.append({"kind": "board", "passenger": passenger})
 				capacity_left -= 1
 
-	train.dwell_left = float(train.stop_actions.size()) * interval
+	train.dwell_left = ceilf(float(train.stop_actions.size()) / station.platforms) * interval
 	if not train.stop_actions.is_empty():
 		station.boarding = true
-		# 第一名立刻上下，之后每 0.5s（换乘枢纽 0.3s）一名
+		# 每个站台可以同时处理一名乘客。
 		_perform_next_stop_action(train, station)
 		train.action_timer = interval
 	if train.stop_actions.is_empty() and train.dwell_left <= 0.0:
 		station.boarding = false
 
 
-## 执行一名的下车/送达/上车；视图会随着等待队列与车内乘客数量逐个变化。
+## 每个可用站台在本批处理一名乘客。
 func _perform_next_stop_action(train: Train, station: Station) -> void:
+	for i in mini(station.platforms, train.stop_actions.size()):
+		_exchange_one(train, station)
+
+
+func _exchange_one(train: Train, station: Station) -> void:
 	if train.stop_actions.is_empty():
 		return
 	var action: Dictionary = train.stop_actions.pop_front()
+	if station.closed:
+		return
 	var passenger: Passenger = action["passenger"]
+	if is_development():
+		station.activity += 1
 	match String(action["kind"]):
 		"deliver":
+			if not train.riders.has(passenger):
+				return
 			_remove_rider(train, passenger)
-			_earn_fare(passenger, station)
-			score += 1
-			delivered += 1
-			_delivery_times.append(elapsed)
+			_deliver(passenger, station, train.line_id)
 			passengers_delivered.emit(station, 1)
 		"transfer":
+			if not train.riders.has(passenger):
+				return
 			_remove_rider(train, passenger)
+			passenger.queued_at = elapsed
+			passenger.transfers += 1
+			ops.transfers += 1
 			station.waiting.append(passenger)
+			passenger_transferred.emit(station)
 		"board":
 			var index := station.waiting.find(passenger)
-			if index >= 0:
-				station.waiting.remove_at(index)
+			if index < 0 or train.is_full():
+				return
+			station.remove_waiting(index)
 			train.riders.append(passenger)
+			ops.board(passenger, elapsed, train.line_id)
+			passenger_boarded.emit(train.line_id)
 
 
 func _remove_rider(train: Train, passenger: Passenger) -> void:
@@ -1359,27 +1879,27 @@ func _remove_rider(train: Train, passenger: Passenger) -> void:
 
 
 ## 同一名等待乘客可能被同时到站的两列车选中；上下客改成逐个后需要做占用标记。
-func _passenger_claimed_elsewhere(passenger: Passenger, except_train: Train) -> bool:
-	for line in network.lines:
+func _claimed_boardings(except_train: Train, station: Station) -> Dictionary:
+	var claimed := {}
+	for id in station.line_ids:
+		var line := network.line_by_id(id)
+		if line == null:
+			continue
 		for other in line.trains:
 			if other == except_train:
 				continue
 			for action in other.stop_actions:
-				if String(action["kind"]) == "board" and action["passenger"] == passenger:
-					return true
-	return false
+				if action["kind"] == "board":
+					claimed[action["passenger"]] = true
+	return claimed
 
 
 func _next_departure_station_id(train: Train, line: MetroLine) -> int:
-	if line.is_loop and line.stops.size() >= 3:
-		var step := 1 if train.dir >= 0 else -1
-		return line.stops[posmod(train.stop_index + step, line.stops.size())].id
-	var next := train.stop_index + train.dir
-	if next < 0 or next >= line.stops.size():
-		next = train.stop_index - train.dir
-	if next < 0 or next >= line.stops.size():
+	var direction := line.departure_direction(train, train.stop_index, train.dir)
+	if not line.carries(train, train.stop_index, direction):
 		return -1
-	return line.stops[next].id
+	var next := _next_station_index(line, train.stop_index, direction, train)
+	return line.stops[next].id if next >= 0 else -1
 
 
 ## 线路被玩家编辑后：按最近站重新落位，避免列车卡在线外。
@@ -1391,21 +1911,40 @@ func remap_train(train: Train, line: MetroLine) -> void:
 ## 线路结构刚被编辑：即使游戏暂停，也要立刻把该线上的列车切换到
 ## “旧线收尾”或重映射。否则暂停期间再次编辑会覆盖旧几何，列车会在恢复时瞬移。
 func on_line_edited(line: MetroLine) -> void:
-	if line == null:
+	if line == null or line.stops.size() < 2 or not line.geometry.is_drawable():
 		return
 	for train in line.trains:
-		if train.relocating or train.legacy_active:
+		if train.legacy_active or train.line_version == line.version:
 			continue
-		if train.line_version != line.version:
-			if line.edit_legacy_valid and line.edit_legacy_geometry != null:
-				_start_legacy(train, line)
-			else:
-				_remap_train(train, line)
+		if train.relocating:
+			_replan_relocation(train, line)
+		elif line.edit_legacy_valid and line.edit_legacy_geometry != null:
+			_start_legacy(train, line)
+		else:
+			_remap_train(train, line)
+	# 改线后玩家可在暂停中立即排班，此时全程车可能仍在旧线上收尾。
+	if is_development() and Schedule.ensure_full(line):
+		routing.version = -1
+
+
+func _clear_stop(train: Train, line: MetroLine) -> void:
+	train.stop_actions.clear()
+	if train.state != Train.State.DWELL or train.legacy_active or train.relocating:
+		return
+	var stops := line.stops
+	if train.line_version != line.version and line.edit_legacy_valid:
+		stops = line.edit_legacy_stops
+	if train.stop_index >= 0 and train.stop_index < stops.size():
+		stops[train.stop_index].boarding = false
+	train.dwell_left = 0.0
 
 
 func _remap_train(train: Train, line: MetroLine) -> void:
+	# 刚投放、尚未执行第一次上下客的车要保留本站目标，不能被延伸手势直接发走。
+	var pending := train.state == Train.State.MOVING and train.target_index == train.stop_index \
+		and absf(train.dist - train.target_dist) < 0.01 and train.speed < 0.01
+	_clear_stop(train, line)
 	train.line_version = line.version
-	train.stop_actions.clear()
 	train.dist = _map_edited_distance(train.dist, line)
 	if line.is_loop and line.geometry.total_length > 0.001:
 		train.dist = fposmod(train.dist, line.geometry.total_length)
@@ -1419,13 +1958,21 @@ func _remap_train(train: Train, line: MetroLine) -> void:
 			best_d = d
 			best = i
 	train.stop_index = best
+	if pending and best_d < 1.0:
+		train.dist = line.geometry.stop_offsets[best]
+		train.target_dist = train.dist
+		train.target_index = best
+		return
 	var next := _station_after_distance(line, train.dist, train.dir, best)
 	if next < 0:
 		next = best
 	train.target_index = next
 	train.target_dist = line.geometry.stop_offsets[next]
-	if line.is_loop and train.target_dist < train.dist:
-		train.target_dist += line.geometry.total_length
+	if line.is_loop:
+		if train.dir > 0 and train.target_dist < train.dist:
+			train.target_dist += line.geometry.total_length
+		elif train.dir < 0 and train.target_dist > train.dist:
+			train.target_dist -= line.geometry.total_length
 
 
 ## 线路被编辑后，把旧弧长位置映射到新几何上；优先按“同一对相邻站”映射，
@@ -1437,6 +1984,8 @@ func _map_edited_distance(old_dist: float, line: MetroLine) -> float:
 		return old_dist
 	var old_offsets := old_geometry.stop_offsets
 	var old_total := old_geometry.total_length
+	if old_geometry.is_loop_geometry:
+		old_dist = fposmod(old_dist, old_total)
 	var new_offsets := line.geometry.stop_offsets
 	for i in range(old_stops.size() - 1):
 		if old_offsets.size() <= i + 1:
@@ -1492,15 +2041,14 @@ func _map_pair_fraction(old_a: Station, old_b: Station, old_dist: float,
 	var loop_reverse := line.is_loop and size >= 3 and ib == size - 1 and ia == 0
 	if not (forward or reverse or loop_forward or loop_reverse):
 		return -1.0
-	if reverse or loop_reverse:
-		t = 1.0 - t
 	var na := new_offsets[ia]
 	var nb := new_offsets[ib]
 	if loop_forward and nb < na:
 		nb += line.geometry.total_length
 	elif loop_reverse and na < nb:
 		na += line.geometry.total_length
-	return na + (nb - na) * t
+	# 两个端点仍与旧站一一对应，即便换序也不应再次反转插值比例。
+	return lerpf(na, nb, t)
 
 
 ## 到下一停靠站的索引；列车正好在站上时按方向取真正的下一站。
@@ -1542,44 +2090,71 @@ func request_train_relocation(train: Train, from_line: MetroLine, to_line: Metro
 		pos: Vector2) -> bool:
 	if train == null or from_line == null or to_line == null:
 		return false
-	if train.relocating or train.legacy_active:
+	if train.relocating or train.legacy_active or train.peak_extra:
+		return false
+	if not from_line.trains.has(train) or not from_line.geometry.is_drawable():
 		return false
 	if to_line.stops.size() < 2 or not to_line.geometry.is_drawable():
 		return false
-	if to_line == from_line and absf(to_line.geometry.nearest_distance(pos) - train.dist) < 20.0:
-		return false
+	if to_line == from_line:
+		var gap := absf(to_line.geometry.track().nearest_distance(pos) - train.dist)
+		if to_line.is_loop:
+			gap = absf(wrapf(gap, -to_line.geometry.total_length * 0.5, to_line.geometry.total_length * 0.5))
+		if gap < 20.0:
+			return false
+	_clear_stop(train, from_line)
 	train.relocating = true
+	routing.version = -1
+	train.ready_since = -1.0
+	if to_line != from_line:
+		train.section = Train.FULL
+	Schedule.ensure_full(from_line)
 	train.relocate_line_id = to_line.id
 	train.relocate_pos = pos
+	if solution_history != null:
+		solution_history.move(train, to_line, pos)
 	train.relocate_docked = false
-	train.speed = 0.0
-	train.stop_actions.clear()
-	if train.stop_index >= 0 and train.stop_index < from_line.stops.size():
-		from_line.stops[train.stop_index].boarding = false
-	train.dwell_left = 0.0
-	train.state = Train.State.MOVING
-	# 先在当前线路上找最近站
-	var offsets := from_line.geometry.stop_offsets
-	var nearest := 0
-	var best := INF
-	var clamped := clampf(train.dist, 0.0, from_line.geometry.total_length)
-	for i in offsets.size():
-		var diff := absf(offsets[i] - clamped)
-		if diff < best:
-			best = diff
-			nearest = i
-	train.stop_index = nearest
-	var station_offset := offsets[nearest]
-	if best <= 1.0:
-		_unload_for_relocation(train, from_line, nearest)
-	else:
-		train.dir = 1 if station_offset > train.dist else -1
-		train.target_index = nearest
-		train.target_dist = station_offset
+	_plan_relocation(train, from_line)
 	return true
 
 
+func _replan_relocation(train: Train, line: MetroLine) -> void:
+	train.dist = _map_edited_distance(train.dist, line)
+	if train.relocate_docked:
+		# 已经下客的车只需等原计时结束，不可再次重复下客。
+		train.line_version = line.version
+		train.stop_index = clampi(train.stop_index, 0, line.stops.size() - 1)
+		train.target_index = train.stop_index
+		train.target_dist = train.dist
+		return
+	_plan_relocation(train, line)
+
+
+func _plan_relocation(train: Train, line: MetroLine) -> void:
+	train.line_version = line.version
+	train.speed = 0.0
+	train.dwell_left = 0.0
+	train.state = Train.State.MOVING
+	var total := line.geometry.total_length
+	train.dist = fposmod(train.dist, total) if line.is_loop else clampf(train.dist, 0.0, total)
+	var best := INF
+	for i in line.geometry.stop_offsets.size():
+		var delta := line.geometry.stop_offsets[i] - train.dist
+		if line.is_loop:
+			delta = wrapf(delta, -total * 0.5, total * 0.5)
+		if absf(delta) < best:
+			best = absf(delta)
+			train.stop_index = i
+			train.target_index = i
+			train.target_dist = train.dist + delta
+			train.dir = 1 if delta >= 0.0 else -1
+	if best <= 1.0:
+		_unload_for_relocation(train, line, train.target_index)
+
+
 func _update_relocating_train(train: Train, line: MetroLine, dt: float) -> void:
+	if train.line_version != line.version or train.target_index >= line.stops.size():
+		_replan_relocation(train, line)
 	if train.relocate_docked:
 		train.dwell_left -= dt
 		if train.dwell_left <= 0.0:
@@ -1589,12 +2164,7 @@ func _update_relocating_train(train: Train, line: MetroLine, dt: float) -> void:
 	if delta <= 0.001:
 		_unload_for_relocation(train, line, train.target_index)
 		return
-	var desired := minf(train.speed_limit(), sqrt(maxf(2.0 * Train.DECEL * delta, 0.0)))
-	var lookahead := train.speed * train.speed / (2.0 * Train.DECEL) + 40.0
-	for entry in line.geometry.curve_entries_ahead(train.dist, train.dir, lookahead):
-		var limit := entry.y * train.speed_limit()
-		var allowed := sqrt(limit * limit + 2.0 * Train.DECEL * maxf(entry.x, 0.0))
-		desired = minf(desired, allowed)
+	var desired := minf(_track_speed(train, line.geometry), sqrt(maxf(2.0 * Train.DECEL * delta, 0.0)))
 	if desired < train.speed:
 		train.speed = maxf(desired, train.speed - Train.DECEL * dt)
 	else:
@@ -1610,10 +2180,9 @@ func _update_relocating_train(train: Train, line: MetroLine, dt: float) -> void:
 ## 到最近站：所有乘客下车进站台队列（换乘/重新排队由路由处理）。
 func _unload_for_relocation(train: Train, line: MetroLine, station_index: int) -> void:
 	var station: Station = line.stops[station_index]
+	train.dist = line.geometry.stop_offsets[station_index]
 	var count := train.riders.size()
-	for passenger in train.riders:
-		station.waiting.append(passenger)
-	train.riders.clear()
+	_unload_riders(train, station)
 	train.speed = 0.0
 	train.stop_index = station_index
 	train.state = Train.State.DWELL
@@ -1624,19 +2193,27 @@ func _unload_for_relocation(train: Train, line: MetroLine, station_index: int) -
 func _finish_relocation(train: Train, from_line: MetroLine) -> void:
 	var target_line := network.line_by_id(train.relocate_line_id)
 	train.relocating = false
+	routing.version = -1
 	train.relocate_docked = false
 	if from_line != null:
 		from_line.trains.erase(train)
+	if train.peak_extra and train.relocate_line_id < 0:
+		inventory_trains += 1
+		inventory_carriages += train.carriages
+		return
 	if target_line == null or target_line.stops.size() < 2 \
 			or not target_line.geometry.is_drawable():
 		if from_line != null:
 			from_line.trains.append(train)
-			_remap_train(train, from_line)
+			train.line_version = from_line.version
+			train.dist = from_line.geometry.stop_offsets[train.stop_index]
+			train.target_dist = train.dist
 		return
 	target_line.trains.append(train)
 	train.line_id = target_line.id
 	train.line_version = target_line.version
 	_place_train_at(train, target_line, train.relocate_pos)
+	train.stop_index = train.target_index
 	network.touch()
 
 
@@ -1651,8 +2228,10 @@ func _start_legacy(train: Train, line: MetroLine) -> void:
 	if geometry == null or old_stops.size() < 2 or not geometry.is_drawable():
 		_remap_train(train, line)
 		return
+	if geometry.is_loop_geometry:
+		train.dist = fposmod(train.dist, geometry.total_length)
 	var ranges := _legacy_changed_ranges(geometry, old_stops, line.edit_legacy_flips,
-		line.stops, line.bend_flips, line.is_loop)
+		line.stops, line.bend_flips, line.is_loop, line.edit_legacy_detours, line.detours)
 	var found := Vector2(-1.0, -1.0)
 	for candidate in ranges:
 		# 包含变化段两端：列车刚离开被删站/刚好在站上时也要沿旧线收尾，
@@ -1666,9 +2245,11 @@ func _start_legacy(train: Train, line: MetroLine) -> void:
 		return
 	var start_offset: float = found.x
 	var end_offset: float = found.y
+	_clear_stop(train, line)
 	train.legacy_geometry = geometry
 	train.legacy_stops = old_stops.duplicate()
 	train.legacy_active = true
+	routing.version = -1
 	train.legacy_finishing = false
 	train.legacy_range_start = start_offset
 	train.legacy_range_end = end_offset
@@ -1689,13 +2270,15 @@ func _start_legacy(train: Train, line: MetroLine) -> void:
 			if offsets[i] <= train.dist + 1.0:
 				next = i
 				break
+	if next < 0 and geometry.is_loop_geometry:
+		next = 0 if train.dir > 0 else offsets.size() - 1
 	if next < 0:
 		_finish_legacy(train, line)
 		return
 	train.stop_index = next
 	train.target_index = next
 	train.target_dist = offsets[next]
-	if geometry.is_loop_geometry and train.target_dist < train.dist:
+	if geometry.is_loop_geometry and train.dir > 0 and train.target_dist < train.dist - 1.0:
 		train.target_dist += geometry.total_length
 	train.legacy_lap_remaining = old_stops.size() if geometry.is_loop_geometry else 0
 
@@ -1704,7 +2287,7 @@ func _start_legacy(train: Train, line: MetroLine) -> void:
 ## 返回旧几何上真正变化的若干弧长区间（可处理改弯曲方向、增删站、换序）。
 func _legacy_changed_ranges(geometry: LineGeometry, old_stops: Array[Station],
 		old_flips: Dictionary, new_stops: Array[Station], new_flips: Dictionary,
-		loop: bool) -> Array[Vector2]:
+		loop: bool, old_detours := {}, new_detours := {}) -> Array[Vector2]:
 	var new_pairs := {}
 	var new_size := new_stops.size()
 	for i in range(new_size - 1):
@@ -1717,12 +2300,14 @@ func _legacy_changed_ranges(geometry: LineGeometry, old_stops: Array[Station],
 	var old_size := old_stops.size()
 	for i in range(old_size - 1):
 		var key := _pair_key(old_stops[i], old_stops[i + 1])
-		var same := new_pairs.has(key) and bool(new_pairs[key]) == old_flips.has(key)
+		var same: bool = new_pairs.has(key) and bool(new_pairs[key]) == old_flips.has(key) \
+			and old_detours.get(key) == new_detours.get(key)
 		if not same:
 			changed.append(Vector2(geometry.stop_offsets[i], geometry.stop_offsets[i + 1]))
-	if loop and old_size >= 3:
+	if geometry.is_loop_geometry and old_size >= 3:
 		var key := _pair_key(old_stops[old_size - 1], old_stops[0])
-		var same := new_pairs.has(key) and bool(new_pairs[key]) == old_flips.has(key)
+		var same: bool = new_pairs.has(key) and bool(new_pairs[key]) == old_flips.has(key) \
+			and old_detours.get(key) == new_detours.get(key)
 		if not same:
 			changed.append(Vector2(geometry.stop_offsets[old_size - 1], geometry.total_length))
 	if changed.is_empty():
@@ -1767,12 +2352,7 @@ func _update_legacy_train(train: Train, line: MetroLine, dt: float) -> void:
 	if delta <= 0.001:
 		_legacy_arrive(train, line)
 		return
-	var desired := train.speed_limit()
-	var lookahead := train.speed * train.speed / (2.0 * Train.DECEL) + 40.0
-	for entry in geometry.curve_entries_ahead(train.dist, train.dir, lookahead):
-		var limit := entry.y * train.speed_limit()
-		var allowed := sqrt(limit * limit + 2.0 * Train.DECEL * maxf(entry.x, 0.0))
-		desired = minf(desired, allowed)
+	var desired := _track_speed(train, geometry)
 	if _legacy_need_stop(train) or _legacy_terminal(train, geometry):
 		desired = minf(desired, sqrt(maxf(2.0 * Train.DECEL * delta, 0.0)))
 	if desired < train.speed:
@@ -1798,12 +2378,10 @@ func _legacy_need_stop(train: Train) -> bool:
 	if train.legacy_stops.is_empty():
 		return true
 	var station: Station = train.legacy_stops[train.target_index]
-	if not train.legacy_geometry.is_loop_geometry:
-		var offset := train.legacy_geometry.stop_offsets[train.target_index]
-		if _legacy_at_boundary(train, offset):
-			return true
+	if _legacy_at_boundary(train, train.legacy_geometry.stop_offsets[train.target_index]):
+		return true
 	for passenger in train.riders:
-		if passenger.target_shape == station.shape:
+		if passenger.arrived_at(station):
 			return true
 	return false
 
@@ -1815,12 +2393,9 @@ func _legacy_arrive(train: Train, line: MetroLine) -> void:
 		return
 	train.stop_index = train.target_index
 	var station: Station = train.legacy_stops[train.stop_index]
-	if geometry.is_loop_geometry and geometry.total_length > 0.001:
-		train.dist = fmod(train.dist, geometry.total_length)
+	train.dist = geometry.stop_offsets[train.stop_index]
 	var terminal := _legacy_terminal(train, geometry)
-	var boundary := false
-	if not geometry.is_loop_geometry:
-		boundary = _legacy_at_boundary(train, geometry.stop_offsets[train.stop_index])
+	var boundary := _legacy_at_boundary(train, train.dist)
 	var delivered_count := _legacy_deliver(train, station)
 	if geometry.is_loop_geometry:
 		train.legacy_lap_remaining = maxi(train.legacy_lap_remaining - 1, 0)
@@ -1840,13 +2415,13 @@ func _legacy_arrive(train: Train, line: MetroLine) -> void:
 
 ## 旧线行驶期间只做"到站送达"：不再接新客/换乘（线路已经改过，路由表也变了）。
 func _legacy_deliver(train: Train, station: Station) -> int:
+	if station.closed:
+		return 0
 	var staying: Array[Passenger] = []
 	var delivered_count := 0
 	for passenger in train.riders:
-		if passenger.target_shape == station.shape:
-			_earn_fare(passenger, station)
-			score += 1
-			delivered += 1
+		if passenger.arrived_at(station):
+			_deliver(passenger, station, train.line_id)
 			delivered_count += 1
 		else:
 			staying.append(passenger)
@@ -1862,12 +2437,13 @@ func _legacy_depart(train: Train, line: MetroLine) -> void:
 		_finish_legacy(train, line)
 		return
 	if geometry.is_loop_geometry:
-		train.dir = 1
-		var next := (train.stop_index + 1) % train.legacy_stops.size()
+		var next := posmod(train.stop_index + train.dir, train.legacy_stops.size())
 		train.target_index = next
 		var target := geometry.stop_offsets[next]
-		if target <= train.dist:
+		if train.dir > 0 and target <= train.dist:
 			target += geometry.total_length
+		elif train.dir < 0 and target >= train.dist:
+			target -= geometry.total_length
 		train.target_dist = target
 		train.state = Train.State.MOVING
 		return
@@ -1881,6 +2457,19 @@ func _legacy_depart(train: Train, line: MetroLine) -> void:
 
 
 func _finish_legacy(train: Train, line: MetroLine) -> void:
+	# 改线会改变弧长。优先回到同一站，站被移除后按地图位置找最近的站台。
+	var nearest := -1
+	if train.stop_index >= 0 and train.stop_index < train.legacy_stops.size():
+		nearest = line.stops.find(train.legacy_stops[train.stop_index])
+	if nearest < 0 and train.legacy_geometry != null:
+		var pos := train.legacy_geometry.sample(train.dist).origin
+		var best := INF
+		for i in line.stops.size():
+			var diff := line.stops[i].pos.distance_squared_to(pos)
+			if diff < best:
+				best = diff
+				nearest = i
+	routing.version = -1
 	train.legacy_active = false
 	train.legacy_finishing = false
 	train.legacy_geometry = null
@@ -1891,18 +2480,14 @@ func _finish_legacy(train: Train, line: MetroLine) -> void:
 	train.state = Train.State.DWELL
 	train.dwell_left = 0.0
 	var offsets := line.geometry.stop_offsets
-	var nearest := 0
-	var best := INF
-	for i in offsets.size():
-		var diff := absf(offsets[i] - clampf(train.dist, 0.0, line.geometry.total_length))
-		if diff < best:
-			best = diff
-			nearest = i
-	if offsets.size() > 0:
+	if not offsets.is_empty():
+		nearest = maxi(0, nearest)
 		train.stop_index = nearest
 		train.target_index = nearest
 		train.dist = offsets[nearest]
 		train.target_dist = train.dist
+	if is_development():
+		Schedule.ensure_full(line)
 
 
 # ---------------------------------------------------------------------------
@@ -1911,17 +2496,19 @@ func _finish_legacy(train: Train, line: MetroLine) -> void:
 
 func _update_stations(dt: float) -> void:
 	for st in network.stations:
-		if not st.waiting.is_empty():
-			var keep: Array[Passenger] = []
-			for passenger in st.waiting:
-				if passenger.target_shape == st.shape:
-					_earn_fare(passenger, st)
-					score += 1
-					delivered += 1
-				else:
-					keep.append(passenger)
-			st.waiting = keep
-
+		if st.closed:
+			continue
+		# 乘客只在队尾加入，到达相同地标的清客只需检查新入队的人。
+		if st.checked_waiting != st.waiting.size():
+			for i in range(st.waiting.size() - 1, st.checked_waiting - 1, -1):
+				var passenger := st.waiting[i]
+				if passenger.arrived_at(st):
+					st.remove_waiting(i)
+					_deliver(passenger, st, -1)
+					passengers_delivered.emit(st, 1)
+			st.checked_waiting = st.waiting.size()
+		st.peak_waiting = maxi(st.peak_waiting, st.waiting.size())
+		ops.peak_queue = maxi(ops.peak_queue, st.peak_waiting)
 		if st.waiting.size() > st.capacity:
 			var was_overloading := st.overload_timer > 0.0
 			st.overload_timer += dt
@@ -1932,6 +2519,8 @@ func _update_stations(dt: float) -> void:
 				st.overload_timer = minf(st.overload_timer, level.overload_grace)
 			elif st.overload_timer >= level.overload_grace and not is_over:
 				is_over = true
+				if story != null:
+					story.fail(self, st.id)
 				game_over.emit(st)
 				return
 		else:

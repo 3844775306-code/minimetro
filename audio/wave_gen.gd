@@ -84,3 +84,42 @@ static func chord_loop(chords: Array, seconds_per_chord: float, volume: float = 
 		samples[i] *= a
 		samples[total - 1 - i] *= a
 	return _to_stream(samples, true, rate)
+
+
+## 沿用铺底和声及循环长度。低音脉冲和空气感泛音分别淡入，不用模拟帧率驱动节拍。
+static func transit_layer(chords: Array, seconds: float, night: bool,
+		rate: int = MUSIC_RATE) -> AudioStreamWAV:
+	var count := maxi(1, int(chords.size() * seconds * float(rate)))
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	for c in chords.size():
+		var chord: Array = chords[c]
+		var start := int(float(c) * seconds * rate)
+		var end := mini(count, int(float(c + 1) * seconds * rate))
+		var root := float(chord[0]) * 0.5
+		var high := float(chord.back()) * 2.0
+		for i in range(start, end):
+			var age := float(i - start) / rate
+			if night:
+				var envelope := pow(sin(PI * age / seconds), 2.0)
+				var air := sin(TAU * high * age) + 0.45 * sin(TAU * high * 1.002 * age)
+				samples[i] = 0.085 * envelope * air
+			else:
+				var cycle := age * 4.0 / seconds
+				var t := fposmod(cycle, 1.0)
+				var envelope := smoothstep(0.0, 0.035, t) * pow(1.0 - t, 4.0)
+				var accent := 1.0 if int(cycle) % 2 == 0 else 0.48
+				var phase := TAU * root * t * seconds / 4.0
+				samples[i] = 0.29 * envelope * accent * (sin(phase) + 0.18 * sin(2.0 * phase))
+	return _to_stream(samples, true, rate)
+
+
+static func mix_levels(stops: int, flow: float, pressure: float, night: float,
+		paused: bool, adaptive: bool) -> Vector3:
+	if not adaptive:
+		return Vector3(0.35, 0.0, 0.0)
+	var demand := 0.36 * smoothstep(3.0, 32.0, stops) + 0.28 * smoothstep(20, 90, flow)
+	var stress := 0.36 * smoothstep(0.6, 1.5, pressure)
+	var pulse := 0.47 * (demand + stress) * (1.0 - night * 0.44)
+	var pad := 0.35 - night * 0.08 - stress * 0.08
+	return Vector3(pad, pulse, night * 0.34) * (0.52 if paused else 1.0)

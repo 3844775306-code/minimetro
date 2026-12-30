@@ -1,60 +1,127 @@
 class_name BridgeLayer
 extends Node2D
-## 桥 / 隧道标记：线路穿过河道的每一处都画一段"桥面"记号（纸色描边 + 线段色）。
-## 只做表现，资源计数在 MetroNetwork.used_bridges()。
+## 桥台与隧道洞口复用计费区间。并线时在各自的显示轨道上采样。
 
 var network: MetroNetwork = null
 var _version := -1
-var _marks: Array[Dictionary] = []
+var focus_id := -1
+var _drawn_focus := -1
+var markings := Markings.new()
+var _entrances: Node2D
+
+
+## 选城示例和实际对局共享桥台与洞门。缩略图只换坐标，符号始终保持可辨认的尺寸。
+class Markings:
+	var marks: Array[Dictionary] = []
+	var rails: Array[PackedVector2Array] = []
+	var joints: Array[PackedVector2Array] = []
+	var portals: Array[Dictionary] = []
+	var bores: Array[Dictionary] = []
+
+
+	func rebuild(network: MetroNetwork, origin := Vector2.ZERO, scale := Vector2.ONE, only_line := -1) -> void:
+		marks.clear()
+		rails.clear()
+		joints.clear()
+		portals.clear()
+		bores.clear()
+		network.sync_tracks()
+		for line in network.lines:
+			if only_line >= 0 and line.id != only_line:
+				continue
+			var path := line.geometry.track()
+			var survey := network.line_survey(line)
+			for span in survey.water:
+				if span.y - span.x > 28.0 and scale.x > 0.9:
+					for side in [-1.0, 1.0]:
+						var rail := PackedVector2Array()
+						var steps := ceili((span.y - span.x) / 9.0)
+						for k in steps + 1:
+							var xf := path.sample(lerpf(span.x, span.y, float(k) / steps))
+							rail.append(origin + (xf.origin + xf.y * side * 9.0) * scale)
+						rails.append(rail)
+					var n := floori((span.y - span.x) / 55.0)
+					for k in n:
+						var xf := path.sample(lerpf(span.x, span.y, float(k + 1) / (n + 1)))
+						for side in [-1.0, 1.0]:
+							joints.append(PackedVector2Array([origin + (xf.origin + xf.y * side * 7) * scale,
+								origin + (xf.origin + xf.y * side * 12) * scale]))
+				for d in [span.x, span.y]:
+					var hit := path.sample(d)
+					marks.append({"pos": origin + hit.origin * scale, "dir": hit.x, "color": line.color})
+			for span in survey.tunnels:
+				var section := path.points_between(span.x, span.y)
+				for i in section.size():
+					section[i] = origin + section[i] * scale
+				bores.append({"path": section, "color": line.color})
+				for d in [span.x, span.y]:
+					var hit := path.sample(d)
+					portals.append({"pos": origin + hit.origin * scale, "dir": hit.x if d == span.x else -hit.x})
+
+
+	func draw(surface: CanvasItem, separate_gates := false) -> void:
+		var dark := Color("#32433E")
+		var rim := Color("#FCF9F1")
+		for rail in rails:
+			surface.draw_polyline(rail, Color("#F7FAF8"), 4.8, true)
+			surface.draw_polyline(rail, Color("#497385"), 2.1, true)
+		for joint in joints:
+			surface.draw_polyline(joint, Color("#436779"), 3.0, true)
+		for bore in bores:
+			surface.draw_polyline(bore.path, dark, 16.0, true)
+			surface.draw_polyline(bore.path, rim, 11.5, true)
+			surface.draw_polyline(bore.path, bore.color, 7.5, true)
+		if not separate_gates:
+			draw_gates(surface)
+		for mark in marks:
+			var pos: Vector2 = mark["pos"]
+			var dir: Vector2 = mark["dir"]
+			var perp := Vector2(-dir.y, dir.x)
+			# 纸色粗底 + 线路色细线，像一段横跨河面的桥面
+			surface.draw_line(pos - perp * 14.0, pos + perp * 14.0, Color("#F3EFE6"), 6.0, true)
+			surface.draw_line(pos - perp * 13.0, pos + perp * 13.0, mark["color"], 2.5, true)
+
+
+	func draw_gates(surface: CanvasItem) -> void:
+		for portal in portals:
+			var at: Vector2 = portal.pos
+			var dir: Vector2 = portal.dir
+			var perp := Vector2(-dir.y, dir.x)
+			var gate := PackedVector2Array([at + perp * 17 - dir * 5, at + perp * 17,
+				at + perp * 10 + dir * 6, at - perp * 10 + dir * 6,
+				at - perp * 17, at - perp * 17 - dir * 5])
+			surface.draw_polyline(gate, Color("#FCF9F1"), 9, true)
+			surface.draw_polyline(gate, Color("#243E39"), 5.0, true)
+			for side in [-1, 1]:
+				surface.draw_circle(at + perp * side * 17 - dir * 5, 3, Color("#B48341"), true, -1, true)
 
 
 func setup(net: MetroNetwork) -> void:
 	network = net
+	if _entrances == null:
+		_entrances = Node2D.new()
+		_entrances.name = "Portals"
+		_entrances.z_index = 55
+		_entrances.draw.connect(markings.draw_gates.bind(_entrances))
+		add_child(_entrances)
 	_version = -1
 
 
 func _process(_delta: float) -> void:
 	if network == null:
 		return
-	if network.version != _version:
+	if network.version != _version or _drawn_focus != focus_id:
+		_drawn_focus = focus_id
 		_version = network.version
 		_rebuild()
 		queue_redraw()
 
 
 func _rebuild() -> void:
-	_marks.clear()
-	if network.level == null or network.level.rivers.is_empty():
-		return
-	for line in network.lines:
-		for i in range(line.stops.size() - 1):
-			var a: Vector2 = line.stops[i].pos
-			var b: Vector2 = line.stops[i + 1].pos
-			var path := LineGeometry.octilinear_segment(a, b, line.is_segment_flipped(i))
-			for j in range(path.size() - 1):
-				var seg_a: Vector2 = path[j]
-				var seg_b: Vector2 = path[j + 1]
-				_collect(seg_a, seg_b, line.color)
-
-
-func _collect(a: Vector2, b: Vector2, color: Color) -> void:
-	var dir := (b - a).normalized()
-	for river in network.level.rivers:
-		if river.size() < 3:
-			continue
-		for i in river.size():
-			var c: Vector2 = river[i]
-			var d: Vector2 = river[(i + 1) % river.size()]
-			var hit: Variant = Geometry2D.segment_intersects_segment(a, b, c, d)
-			if hit != null:
-				_marks.append({"pos": hit, "dir": dir, "color": color})
+	markings.rebuild(network, Vector2.ZERO, Vector2.ONE, focus_id)
+	if _entrances != null:
+		_entrances.queue_redraw()
 
 
 func _draw() -> void:
-	for mark in _marks:
-		var pos: Vector2 = mark["pos"]
-		var dir: Vector2 = mark["dir"]
-		var perp := Vector2(-dir.y, dir.x)
-		# 纸色粗底 + 线路色细线，像一段横跨河面的桥面
-		draw_line(pos - perp * 14.0, pos + perp * 14.0, Color("#F3EFE6"), 6.0, true)
-		draw_line(pos - perp * 13.0, pos + perp * 13.0, mark["color"], 2.5, true)
+	markings.draw(self, true)

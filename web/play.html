@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=auto">
+  <meta name="theme-color" content="#0b2d3a">
+  <title>织轨 Railweft · 在线游玩</title>
+  $GODOT_HEAD_INCLUDE
+  <style>
+    * { box-sizing:border-box }
+    html,body,#canvas { width:100%;height:100%;margin:0;border:0;padding:0 }
+    body { overflow:hidden;overscroll-behavior:none;background:#0b2d3a;color:#fff6db;font:16px/1.6 system-ui,sans-serif }
+    #canvas { display:block;touch-action:none;outline:none }
+    #departure { position:fixed;inset:0;display:grid;place-items:center;background:#0b2d3a;text-align:center;overflow:auto }
+    #departure[hidden] { display:none }
+    main { width:min(84vw,480px);padding:20px 0 }
+    img { width:clamp(70px,13vmin,122px);height:auto }
+    h1 { font-size:clamp(22px,5vmin,34px);margin:0 0 1em;letter-spacing:.04em }
+    #track { --done:0%;margin:0 12px 22px;height:5px;position:relative;border-radius:10px;background:linear-gradient(to right,#27d2b2 var(--done),#2b5360 var(--done)) }
+    #train { position:absolute;top:50%;transform:translate(-50%,-50%);height:16px;width:30px;border-radius:10px;border:3px solid #fff6db;left:var(--done);background:#ff6032;transition:left .15s }
+    p { margin:.3em 0;color:#c6e6df;font-size:.94em }
+    #status { color:#fff6db;font-weight:600;font-variant-numeric:tabular-nums }
+    #return { display:inline-block;margin:1em;color:inherit;text-underline-offset:4px }
+    button { background:#27d2b2;color:#0b2d3a;padding:8px 20px;border:0;border-radius:8px;font:inherit;cursor:pointer }
+    @media (prefers-reduced-motion:reduce) { #train {transition:none} }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" tabindex="0" aria-label="织轨 Railweft"></canvas>
+  <div id="departure">
+    <main>
+      <img src="$GODOT_SPLASH" width="112" height="112" alt="">
+      <h1>织轨 Railweft</h1>
+      <div id="track" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><span id="train"></span></div>
+      <p id="status" role="status">正在准备发车…</p>
+      <p id="tip">从一个车站拖到另一个车站，就能铺设第一条线。</p>
+      <a id="return" href="./">返回首页</a>
+      <button id="retry" hidden>重新加载</button>
+      <noscript>请启用 JavaScript。Enable JavaScript to play.</noscript>
+    </main>
+  </div>
+  <script src="$GODOT_URL"></script>
+  <script>
+    const config = $GODOT_CONFIG;
+    const query = new URLSearchParams(location.search);
+    const en = query.get('lang') === 'en';
+    const pick = (zh, english) => en ? english : zh;
+    const el = id => document.getElementById(id);
+    const track = el('track');
+    if (en) {
+      document.documentElement.lang = 'en';
+      document.title = 'Railweft · Play online';
+      el('return').textContent = 'Back to the station';
+      el('return').href = './?lang=en';
+      el('retry').textContent = 'Reload';
+      el('status').textContent = 'Preparing to depart…';
+      el('tip').textContent = 'Drag from one station to another to lay your first track.';
+    }
+    // Pass a fixed language switch only. URL parameters are never forwarded as commands.
+    if (['zh', 'en'].includes(query.get('lang'))) {
+      config.args = ['--', en ? '--lang=en' : '--lang=zh'];
+    }
+    el('retry').onclick = () => location.reload();
+    function fail(error) {
+      console.error(error);
+      track.hidden = true;
+      el('status').textContent = pick('游戏暂时无法启动', 'Could not start Railweft');
+      el('tip').textContent = pick('请检查网络和 WebGL 2 支持，或从首页下载独立版。', 'Check your connection and WebGL 2 support, or download the game from the home page.');
+      el('retry').hidden = false;
+      el('departure').hidden = false;
+    }
+    async function launch() {
+      const missing = Engine.getMissingFeatures({threads:$GODOT_THREADS_ENABLED});
+      if (missing.length) throw new Error(missing.join(', '));
+      const engine = new Engine(config);
+      await engine.startGame({
+        onProgress(bytes, total) {
+          if (total <= 0) return;
+          const rate = Math.min(100, Math.floor(100 * bytes / total));
+          track.style.setProperty('--done',rate + '%');
+          track.setAttribute('aria-valuenow',String(rate));
+          el('status').textContent = rate < 100
+            ? pick('正在加载线路图','Loading the map') + '  ' + rate + '%'
+            : pick('列车即将进站…','Pulling into the station…');
+        },
+        onExit() { location.replace(el('return').href); }
+      });
+      el('departure').hidden = true;
+      el('canvas').focus();
+    }
+    launch().catch(fail);
+  </script>
+</body>
+</html>

@@ -7,6 +7,7 @@ static func run(h: TestHarness) -> void:
 	_test_trains(h)
 	_test_handles(h)
 	_test_placement_direction(h)
+	_test_open_moving_loop(h)
 
 
 static func _level() -> LevelData:
@@ -182,3 +183,46 @@ static func _test_placement_direction(h: TestHarness) -> void:
 	h.eq(train.dir, -1, "到站后仍保持逆时针，不会强制掉头成单向")
 	h.check(train.dist >= 0.0 and train.dist < line.geometry.total_length + 0.01,
 		"逆时针回绕后位置仍在环线范围内")
+
+
+static func _test_open_moving_loop(h: TestHarness) -> void:
+	h.section("loop/open_moving")
+	for direction in [1, -1]:
+		var level := _level()
+		var made := _make_loop(level)
+		var net: MetroNetwork = made[0]
+		var line: MetroLine = made[1]
+		var sim := Simulation.new(net, level, RandomNumberGenerator.new())
+		sim.auto_spawn = false
+		var train := Train.new()
+		train.id = 27
+		train.line_id = line.id
+		train.line_version = line.version
+		line.trains.append(train)
+		train.state = Train.State.MOVING
+		train.dir = direction
+		train.dist = line.geometry.total_length - 70.0 if direction > 0 else -70.0
+		var before := line.geometry.sample(train.dist).origin
+		var editor := LineEditor.new()
+		editor.setup(net, level)
+		editor.simulation = sim
+		var handle := editor._loop_handle_position(line)
+		editor.begin_gesture(handle)
+		editor.advance(LineEditor.DWELL_REMOVE_TIME + 0.1)
+		editor.end_gesture(handle)
+		h.check(not line.is_loop, "行车期间可以拆环")
+		h.check(train.legacy_active, "拆环时闭合段上的列车继续沿原路行驶")
+		if train.legacy_active:
+			h.check(train.legacy_geometry.sample(train.dist).origin.distance_to(before) < 0.1,
+				"正反向过接缝后拆环都不会瞬移")
+			h.eq(train.target_index, 0 if direction > 0 else 2, "按开行方向抵达正确端点")
+			for i in 900:
+				sim.tick(Simulation.STEP)
+				if not train.legacy_active:
+					break
+			h.check(not train.legacy_active, "旧环只驶完拆开的段")
+			h.eq(train.stop_index, 0 if direction > 0 else 2, "在对应站接入开放线路")
+		editor.free()
+	var line: MetroLine = _make_loop(_level())[1]
+	line.remove_stop_at(1)
+	h.check(not line.is_loop and not line.geometry.is_loop_geometry, "环线删至两站后恢复往返")

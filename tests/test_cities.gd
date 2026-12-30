@@ -12,7 +12,7 @@ static func run(h: TestHarness) -> void:
 static func _test_registry(h: TestHarness) -> void:
 	h.section("cities/registry")
 	var cities := CityMaps.all()
-	h.check(cities.size() >= 7, "至少 7 张城市地图（实际 %d）" % cities.size())
+	h.check(cities.size() >= 12, "至少 12 张城市地图（实际 %d）" % cities.size())
 	var ids := {}
 	for city in cities:
 		h.check(city.id != "", "城市有 id")
@@ -20,11 +20,25 @@ static func _test_registry(h: TestHarness) -> void:
 		ids[city.id] = true
 		h.check(city.name_zh != "", "城市有中文名：" + city.id)
 		h.check(city.name_en != "", "城市有英文名：" + city.id)
-		h.check(not city.rivers.is_empty(), "城市有河道：" + city.id)
+		h.check(not city.rivers.is_empty() or (city.is_custom and
+			not (city.mountains.is_empty() and city.restricted_zones.is_empty())), "城市有地形 " + city.id)
 		h.check(city.start_lines >= 1, "初始线路数合法：" + city.id)
 		h.check(city.start_trains >= 1, "初始列车数合法：" + city.id)
-		h.check(city.start_bridges >= 1, "初始桥隧数合法：" + city.id)
+		h.check(city.rivers.is_empty() or city.start_bridges >= 1, "初始桥梁数合法 " + city.id)
 
+	for key in ["chongqing", "hongkong", "wuhan", "guangzhou", "beijing"]:
+		var game_city := CityMaps.get_city(key)
+		h.check(game_city.id == key and not game_city.is_custom, "新增城市内置且能选择 " + key)
+		var level := LevelData.new()
+		game_city.configure(level)
+		var view := MapView.new()
+		view.setup(level)
+		var inside := not view.terrain.water.is_empty() and not view._banks.is_empty()
+		for poly in view.terrain.water + view.terrain.hills + view.terrain.reserves + view._banks:
+			for point in poly:
+				inside = inside and Rect2(Vector2.ZERO, level.world_size).has_point(point)
+		h.check(inside, "远景水系留在地图内 " + key)
+		view.free()
 	h.eq(CityMaps.default_city_id(), "paper", "默认城市是纸城")
 	h.eq(CityMaps.get_city("london").id, "london", "按 id 取城市")
 	h.eq(CityMaps.get_city("nope").id, "paper", "未知 id 回退默认城市")
@@ -83,6 +97,11 @@ static func _test_water_merge(h: TestHarness) -> void:
 	])
 	var separate := MapView.merge_rivers([a, far])
 	h.eq(separate.size(), 2, "不相交的河道保持两块水面")
+	var third := PackedVector2Array([
+		Vector2(600, 0), Vector2(700, 0), Vector2(700, 100), Vector2(600, 100),
+	])
+	h.eq(MapView.merge_rivers([a, far, third]).size(), 3, "第三块独立水面只添加一次")
+	h.eq(MapView.merge_rivers([a, far, b]).size(), 2, "先后添加独立湖泊与汇流支流")
 
 
 static func _polygon_area(poly: PackedVector2Array) -> float:
@@ -98,12 +117,7 @@ static func _test_spawnable(h: TestHarness) -> void:
 	h.section("cities/spawnable")
 	for city in CityMaps.all():
 		var level := LevelData.new()
-		level.rivers.clear()
-		for river in city.rivers:
-			level.rivers.append(river)
-		level.start_lines = city.start_lines
-		level.start_trains = city.start_trains
-		level.start_bridges = city.start_bridges
+		city.configure(level)
 		level.station_spawn_interval = 99999.0
 		level.passenger_spawn_start = 99999.0
 		level.passenger_spawn_end = 99999.0
@@ -115,4 +129,4 @@ static func _test_spawnable(h: TestHarness) -> void:
 		h.check(net.stations.size() >= 5,
 			"城市能生成足够站点：" + city.id + "（%d）" % net.stations.size())
 		for st in net.stations:
-			h.check(not net.is_point_in_water(st.pos), "站点不在水里：" + city.id)
+			h.check(net.station_site_clear(st.pos), "站点远离受限地形 " + city.id)

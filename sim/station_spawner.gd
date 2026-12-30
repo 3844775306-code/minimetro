@@ -24,8 +24,34 @@ func spawn_initial(network: MetroNetwork, count: int, weights: Dictionary = {}) 
 
 
 ## 开局固定三座基础地标：圆形居民区、三角形商务区、方形车站。
-## 后两座围绕第一座生成，三站尽量靠近。
+## 先在临时网络选址，按默认折线至少能用一种顺序直接连通，避免开局桥梁无解。
 func spawn_starting_trio(network: MetroNetwork) -> void:
+	for attempt in 20:
+		var candidate := MetroNetwork.new(level)
+		for st in network.stations:
+			candidate.add_station(st.pos, st.shape)
+		_sample_trio(candidate)
+		var first := network.stations.size()
+		if candidate.stations.size() < first + 3:
+			continue
+		var trio := candidate.stations.slice(first)
+		if not _connectable(network, trio):
+			continue
+		for st in trio:
+			network.add_station(st.pos, st.shape)
+		return
+
+
+func _connectable(network: MetroNetwork, trio: Array[Station]) -> bool:
+	var budget := network.available_works()
+	for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]:
+		var route: Array[Station] = [trio[order[0]], trio[order[1]], trio[order[2]]]
+		if network.route_survey(route, false, {}).allowed(budget):
+			return true
+	return false
+
+
+func _sample_trio(network: MetroNetwork) -> void:
 	var first := _random_land_point(network)
 	if first == Vector2.INF:
 		return
@@ -39,12 +65,18 @@ func spawn_starting_trio(network: MetroNetwork) -> void:
 		network.add_station(pos, int(kind))
 
 
-func try_spawn(network: MetroNetwork, weights: Dictionary = {}) -> Station:
+func try_spawn(network: MetroNetwork, weights: Dictionary = {}, anchor: Station = null) -> Station:
 	if network.stations.size() >= level.max_stations:
 		return null
-	var pos := _random_land_point(network)
+	var pos := Vector2.INF
+	if anchor != null:
+		pos = _random_land_point(network, anchor.pos, 315.0)
+	if pos == Vector2.INF:
+		pos = _random_land_point(network)
 	if pos == Vector2.INF:
 		return null
+	if anchor != null and pos.distance_to(anchor.pos) <= 315.0:
+		weights = preload("res://sim/districts.gd").local_weights(weights, anchor)
 	return network.add_station(pos, _pick_shape(weights))
 
 
@@ -94,14 +126,27 @@ func _random_point_near(network: MetroNetwork, center: Vector2, radius: Vector2)
 
 
 func _is_valid_point(network: MetroNetwork, p: Vector2) -> bool:
-	if network.is_point_in_water(p):
-		return false
-	if network.water_distance(p) < level.station_water_clearance:
-		return false
 	for st in network.stations:
-		if st.pos.distance_to(p) < level.station_min_distance:
+		if st.pos.distance_squared_to(p) < level.station_min_distance * level.station_min_distance:
 			return false
+	if not network.station_site_clear(p):
+		return false
+	# 禁建区可能将地图切断。至少有一条合法走向才能生成新站。
+	if not level.restricted_zones.is_empty() and not network.stations.is_empty():
+		var nearest := network.nearest_station(p)
+		if _can_link(network, p, nearest.pos):
+			return true
+		for other in network.stations:
+			if other != nearest and _can_link(network, p, other.pos):
+				return true
+		return false
 	return true
+
+
+func _can_link(network: MetroNetwork, p: Vector2, other: Vector2) -> bool:
+	var budget := Vector2i(level.start_bridges, level.start_tunnels)
+	return network.segment_survey(p, other).allowed(budget) \
+		or network.segment_survey(p, other, true).allowed(budget)
 
 
 func _spawn_bounds() -> Rect2:
@@ -144,16 +189,7 @@ func _random_land_point(network: MetroNetwork, anchor: Vector2 = Vector2.INF,
 		var p := Vector2(rng.randf_range(min_x, max_x), rng.randf_range(min_y, max_y))
 		if anchor != Vector2.INF and max_radius > 0.0 and p.distance_to(anchor) > max_radius:
 			continue
-		if network.is_point_in_water(p):
-			continue
-		if network.water_distance(p) < level.station_water_clearance:
-			continue
-		var too_close := false
-		for st in network.stations:
-			if st.pos.distance_to(p) < level.station_min_distance:
-				too_close = true
-				break
-		if not too_close:
+		if _is_valid_point(network, p):
 			return p
 	return Vector2.INF
 
@@ -168,12 +204,12 @@ func _pick_shape(override_weights: Dictionary = {}) -> int:
 	var kinds: Array = weights.keys()
 	var total := 0.0
 	for i in kinds.size():
-		total += maxf(0.0, float(weights[kinds[i]]))
+		total += maxf(0.0, float(weights[kinds[i]]) * float(level.shape_bias.get(kinds[i], 1.0)))
 	if total <= 0.0:
 		return Shape.Kind.CIRCLE
 	var r := rng.randf() * total
 	for i in kinds.size():
-		r -= maxf(0.0, float(weights[kinds[i]]))
+		r -= maxf(0.0, float(weights[kinds[i]]) * float(level.shape_bias.get(kinds[i], 1.0)))
 		if r <= 0.0:
 			return int(kinds[i])
 	return int(kinds[kinds.size() - 1])
