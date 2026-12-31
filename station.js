@@ -12,6 +12,10 @@ const captions = {
     '从一条线开始。跨江要桥，穿山要隧道。预算只够修一座桥时，你会把哪两站连起来？',
     'Rivers need bridges. Mountains need tunnels. You can afford one crossing. Which two stations would you connect?'
   ],
+  compare: [
+    '武汉这段线，最短走向要穿山两次。改沿山脚走，单程多 1.4 秒，省下两条隧道，还能收回 5 金。',
+    'In Wuhan, skirting the ridge adds 1.4 seconds to the journey. You save two tunnels and get five coins back.'
+  ],
   campaign: [
     '接手 12 座城市的 36 段战役。从 1990 年到 2035 年，老线路上的乘客还在等车，新区已经建到了江对岸。',
     'Guide 12 cities through 36 stages, from 1990 to 2035. Keep the old neighborhoods moving as new ones spring up across the river.'
@@ -40,7 +44,7 @@ function showSlide(tab) {
 }
 function localize() {
   document.documentElement.lang = english ? 'en' : 'zh-CN';
-  document.title = english ? 'Railweft · A metro strategy game' : '织轨 Railweft · 城市地铁调度游戏';
+  document.title = english ? 'Railweft · Metro strategy game' : '织轨 Railweft · 城市地铁调度游戏';
   for (const node of document.querySelectorAll('[data-en]')) {
     node.dataset.zh ||= node.textContent;
     node.textContent = english ? node.dataset.en : node.dataset.zh;

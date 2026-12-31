@@ -1,8 +1,20 @@
-Railweft 1.0.0   /   Third-party notices
+Railweft   /   Third-party notices
 
 Noto Sans SC Regular   /   Version 2.002
 © 2014-2020 Adobe (http://www.adobe.com/).
 https://github.com/notofonts/noto-cjk
+
+Railweft Han   /   modified subset of Noto Sans SC, Version 2.004
+Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+https://github.com/google/fonts/tree/main/ofl/notosanssc
+
+Railweft Latin   /   modified subset of Inter, Version 4.001
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+https://github.com/google/fonts/tree/main/ofl/inter
+
+These subsets include the game TTF and web WOFF2 files. All three font
+families are distributed under the following license.
 
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.
