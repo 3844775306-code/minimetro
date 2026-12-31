@@ -83,5 +83,5 @@ func message() -> String:
 		"crowd": return Loc.t("车站正在过载。点开运营，查看原因和增援方案。", "Crowding detected. Open Reports for a diagnosis.")
 		"fare": return Loc.t("用票款在商店扩建。点运营查看本周任务并存档。", "Spend fares in the shop. Open Reports for goals and saves.")
 		"transfer": return Loc.t("让两条有车的线路共用一站，乘客就能换乘。", "Share a stop between two running routes for transfers.")
-		"stock": return Loc.t("从左上角拖列车到线路，拖车厢到列车上。", "Drag a train onto a route or a carriage onto a train.")
+		"stock": return Loc.t("从底栏拖列车到线路，拖车厢到列车上。", "Drag a train onto a route or a carriage onto a train.")
 	return ""

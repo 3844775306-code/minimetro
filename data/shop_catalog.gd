@@ -10,7 +10,7 @@ const ITEMS := [
 		"title_zh": "列车",
 		"title_en": "Train",
 		"desc_zh": "入库一列车，拖到线路上增开运力",
-		"desc_en": "One train in inventory",
+		"desc_en": "Add one train to your fleet",
 		"price": 45,
 	},
 	{
@@ -19,7 +19,7 @@ const ITEMS := [
 		"title_zh": "车厢",
 		"title_en": "Carriage",
 		"desc_zh": "给列车加挂，单车容量 +6",
-		"desc_en": "Attach to a train: +6 capacity",
+		"desc_en": "Add six seats to a train",
 		"price": 25,
 	},
 	{
@@ -46,7 +46,7 @@ const ITEMS := [
 		"title_zh": "换乘站",
 		"title_en": "Interchange",
 		"desc_zh": "拖到车站，容量提升至 12",
-		"desc_en": "Drag to a stop for 12 spaces",
+		"desc_en": "Raise station capacity to 12",
 		"price": 55,
 	},
 	{
@@ -55,7 +55,7 @@ const ITEMS := [
 		"title_zh": "新干线",
 		"title_en": "Shinkansen",
 		"desc_zh": "高速列车，最高速为普通列车 2 倍",
-		"desc_en": "High-speed train, 2x top speed",
+		"desc_en": "Twice the usual top speed",
 		"price": 110,
 	},
 	{
@@ -99,11 +99,11 @@ static func get_item(item_id: String) -> Dictionary:
 
 ## 同一商品越买越贵：每次购买在基础价上增加 25%，不设上限。
 static func price_for(item_id: String, purchased_count: int) -> int:
-	var item := get_item(item_id)
-	if item.is_empty():
-		return 0
-	var base_price := int(item["price"])
-	return base_price + int(round(float(base_price) * 0.25 * float(maxi(purchased_count, 0))))
+	for entry in ITEMS:
+		if entry.id == item_id:
+			var base_price := int(entry.price)
+			return base_price + roundi(float(base_price) * 0.25 * maxi(purchased_count, 0))
+	return 0
 
 
 ## 商品按钮上的变化幅度提示，例如 45 → 56。

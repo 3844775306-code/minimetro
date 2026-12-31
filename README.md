@@ -2,7 +2,7 @@
 
 # 织轨 Railweft
 
-[**在线游玩**](https://3844775306-code.github.io/minimetro/play.html)　·　[Windows x64](https://github.com/3844775306-code/minimetro/releases/download/v1.0.0/Railweft-1.0.0-windows-x64.exe)　·　[Android APK](https://github.com/3844775306-code/minimetro/releases/download/v1.0.0/Railweft-1.0.0-android.apk)　·　[72 秒预告片](https://3844775306-code.github.io/minimetro/trailer.mp4)　·　[English](#railweft-in-english)
+[**在线游玩**](https://3844775306-code.github.io/minimetro/play.html)　·　[Windows x64](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-windows-x64.exe)　·　[Android APK](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-android.apk)　·　[72 秒预告片](https://3844775306-code.github.io/minimetro/trailer.mp4)　·　[English](#railweft-in-english)
 
 六座车站，一条河，只够造一座桥。**你会把哪两站连起来？**
 
@@ -12,12 +12,20 @@
 
 ## 从哪里开始
 
+**1.1.0 已发布。** 在蓝图里对比走向，排错了班次可以撤销，收到分享码可以先预览。三端使用同一套[中英文字体](art/fonts/README.md)，时钟和客流数字等宽排列。[图解操作](docs/interface.md) · [版本说明](docs/release.md)
+
+**换设备时，想保留自己的纪录？** 在大厅点「绑定邮箱」，用邮件里的 6 位验证码设置游戏密码。先在旧设备点「合并进度」，再在新设备登录同一账号，也点一次「合并进度」。不用账号也能玩。
+
+[![织轨的邮箱绑定入口，支持登录已有账号和找回密码](docs/press/account.png)](docs/account.md)
+
+[账号、存档与隐私](docs/account.md)　·　[部署独立账号服务](server/README.md)
+
 | 你想玩什么 | 在主菜单选择 |
 | --- | --- |
-| 从第一条线学起 | 「操作教程」，或选纸城，点击「常规发车」 |
+| 从第一条线学起 | 点「开始旅程」或按 T。已有存档时，可在「更多玩法」里重温教程 |
 | 只用一座桥连通两岸 | 「调度解谜」第 1 关。1 星限时 105 秒，3 星只给 85 秒 |
 | 把同一张路网经营到 2035 年 | 「城市战役」。12 座城市各有 3 期，已有的线路和车队会留到下一期 |
-| 自己排班、试跑 | 选「发展」，开局后进入「运营 → 调度室」，比较两个方案 |
+| 自己排班、试跑 | 选「新开一局 → 发展」，开局后点已接线的车站，再点「查看调度方案」比较两套排班 |
 | 做一道题给朋友 | 在「线路工坊」布站并亲自通关，用「创意工坊」交换分享码 |
 
 | [武汉夜班车](docs/press/night.png) | [香港跨港线](docs/press/harbour.png) |
@@ -26,12 +34,18 @@
 | [限时调度解谜](docs/press/puzzle.png) | [自制关卡](docs/press/workshop.png) |
 | ![逆向通勤的 3 批定向乘客](docs/press/puzzle.png) | ![江上灯火编辑界面](docs/press/workshop.png) |
 
+## 要为节省两条隧道多绕 1.4 秒吗
+
+[![武汉路网蓝图，对比桥隧、耗时与返还款](docs/guide/ui-compare.webp)](docs/press/compare.png)
+
+图里的武汉线路要跨过两处水面。选最短走向，全程约 13.5 秒，用两座桥、两条隧道。选「节省工程」，约 14.9 秒，不用隧道，还能收回 5 金。按 **P** 可以在施工前比较三种方案，看看桥隧能不能留给下一条线。
+
 ## 下载与存档
 
 - **网页版**支持 WebGL 2。[在浏览器启动](https://3844775306-code.github.io/minimetro/play.html)，首次加载后进度保存在当前浏览器。清除站点数据会影响存档。
-- **Windows** 直接运行 [单文件 EXE](https://github.com/3844775306-code/minimetro/releases/download/v1.0.0/Railweft-1.0.0-windows-x64.exe)，无需另装 Godot。文件未做 Windows 代码签名，系统可能提示未知发布者。
-- **Android 7.0+** 安装[已签名 APK](https://github.com/3844775306-code/minimetro/releases/download/v1.0.0/Railweft-1.0.0-android.apk)，支持横竖屏。单指布线，双指缩放和平移。与旧测试包使用不同应用 ID，旧进度会留在原应用中。
-- [1.0.0 正式发布页](https://github.com/3844775306-code/minimetro/releases/tag/v1.0.0)提供离线网页部署包、校验值和[媒体包](https://github.com/3844775306-code/minimetro/releases/download/v1.0.0/Railweft-1.0.0-press-kit.zip)。游戏默认离线，记录保存在本机，各端独立。关卡和回放可以通过 `MT12.` 分享码交换。
+- **Windows** 直接运行 [单文件 EXE](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-windows-x64.exe)，无需另装 Godot。文件未做 Windows 代码签名，系统可能提示未知发布者。
+- **Android 7.0+** 安装[已签名 APK](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-android.apk)，支持横竖屏。单指布线，双指缩放和平移。可覆盖安装 1.0.0 正式版，Preview 体验版使用独立存档。
+- [1.1.0 正式发布页](https://github.com/3844775306-code/minimetro/releases/tag/v1.1.0)提供离线网页部署包、校验值和[媒体包](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-press-kit.zip)。只在你点「合并进度」时同步常规成绩、成就、解谜与战役通关纪录。未完对局、每日挑战、设置和工坊作品留在本机。关卡和回放可以通过 `MT12.` 分享码交换。
 
 ## 玩法指南
 
@@ -49,13 +63,15 @@ $godot = 'godot'
 & $godot --path .
 ```
 
-- [构建、签名和完整测试](docs/release.md) · [验证脚本](tests/verify_release.ps1) · [三端导出脚本](tools/export_release.ps1)
-- [可选社区服务](cloud/SUPABASE.md) · [第三方许可](art/THIRD_PARTY_NOTICES.txt) · [宣传资料与截图说明](docs/press/README.md)
+- [1.1.0 构建与测试](docs/release.md) · [界面测试记录](docs/interface-validation.md) · [验证脚本](tests/verify_release.ps1) · [三端导出脚本](tools/export_release.ps1)
+- [账号服务与隔离测试](server/README.md) · [可选社区服务](cloud/SUPABASE.md) · [第三方许可](art/THIRD_PARTY_NOTICES.txt) · [宣传资料与截图说明](docs/press/README.md)
 
 ## Railweft in English
 
-[Play in English](https://3844775306-code.github.io/minimetro/play.html?lang=en) · [Watch the trailer](https://3844775306-code.github.io/minimetro/trailer.mp4) · [Get the desktop or Android build](https://github.com/3844775306-code/minimetro/releases/tag/v1.0.0)
+[Play in English](https://3844775306-code.github.io/minimetro/play.html?lang=en) · [Watch the trailer](https://3844775306-code.github.io/minimetro/trailer.mp4) · [Get the desktop or Android build](https://github.com/3844775306-code/minimetro/releases/tag/v1.1.0)
 
-Six stops. One bridge. Which two stops would you connect? Plan a metro through mountains, rivers and growing neighborhoods. Keep a network running across three eras, solve 12 timed dispatch puzzles, or design a challenge and share it with a friend. English is available in Settings. Progress stays on your device.
+Six stops. One bridge. Which two stops would you connect? Plan a metro through mountains, rivers and growing neighborhoods. Keep a network running across three eras, solve 12 timed dispatch puzzles, or design a challenge and share it with a friend. English is available in Settings.
+
+**Changing devices?** Choose **Link email** on your original device. Verify the code, set a game password and select **Merge records**. Sign in on your next device and merge again. This keeps the higher scores, best times, medals and cleared campaign stages. Runs, creations, daily challenges and settings stay on each device. You can play offline without an account. [Account and privacy guide](docs/account.md#account-and-privacy)
 
 [![跨江列车与客流热图](docs/press/heat.png)](https://3844775306-code.github.io/minimetro/?lang=en)

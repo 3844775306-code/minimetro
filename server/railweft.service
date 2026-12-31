@@ -1,0 +1,39 @@
+[Unit]
+Description=Railweft verified email accounts
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=railweft
+StateDirectoryMode=0700
+WorkingDirectory=/opt/railweft/current
+LoadCredential=mail.json:/etc/railweft/mail.json
+Environment=PYTHONPATH=/opt/railweft/current/waitress-3.0.2-py3-none-any.whl
+ExecStart=/usr/bin/python3 -Bs /opt/railweft/current/accounts.py
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+CPUQuota=70%
+MemoryMax=256M
+TasksMax=24
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

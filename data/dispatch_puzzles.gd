@@ -158,7 +158,11 @@ func _init(key: String, custom := {}) -> void:
 			quota += group[3]
 		awards = spec.get("awards", [])
 	if awards.is_empty():
-		awards = [int(spec.time) - 10, int(spec.time) - 24]
+		awards = workshop_awards(int(spec.time))
+
+
+static func workshop_awards(seconds: int) -> Array:
+	return [seconds - 10, seconds - 24]
 
 
 func title() -> String:

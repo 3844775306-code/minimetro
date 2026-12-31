@@ -191,6 +191,35 @@ func close_week(balance: int) -> int:
 	return paid
 
 
+## 0 是进行中的一周。只有两份已结算账本才比较环比增量，避免把半周当成整周。
+func spending(index: int) -> Dictionary:
+	if index < 0 or index > history.size():
+		return {}
+	var now: Dictionary = week if index == 0 else history[index-1]
+	var prev: Dictionary = history[index] if index > 0 and index < history.size() else {}
+	var largest := 0
+	var category := ""
+	for key in ["fleet","construction","paid"]:
+		var cost := roundi(float(now.maintenance)) if key=="paid" and index==0 else int(now[key])
+		var increase := cost - int(prev.get(key,0))
+		if increase > largest:
+			largest = increase
+			category = key
+	return {"key":category, "amount":largest, "compared":not prev.is_empty()}
+
+
+func spend_label(index: int) -> String:
+	var info := spending(index)
+	if info.is_empty():
+		return ""
+	if info.key == "":
+		return Loc.t("各项支出均未增加","No spending increases") if info.compared else Loc.t("尚无支出","No spending yet")
+	var name: String = {"fleet":Loc.t("车辆","Fleet"), "construction":Loc.t("建设","Works"), "paid":Loc.t("维护","Upkeep")}[info.key]
+	if info.compared:
+		return Loc.t("增加最多   %s  +%d","Largest rise   %s  +%d") % [name,info.amount]
+	return Loc.t("最大支出   %s  %d","Top cost   %s  %d") % [name,info.amount]
+
+
 func to_dict() -> Dictionary:
 	var result := {}
 	for key in FIELDS:

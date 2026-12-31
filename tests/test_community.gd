@@ -215,6 +215,16 @@ static func _workshop(h: TestHarness, mock: Transport) -> void:
 	h.check(panel.failed and panel.library.items.is_empty(), "拒绝与目录不符的下载内容")
 	panel._download()
 	mock.answer(200, item.code)
+	h.check(panel.dialog=="preview" and panel.incoming.kind=="replay" and not panel.failed, "合法下载先预览只读回放")
+	h.check(panel.library.items.is_empty() and panel.scope=="online", "预览不自动保存")
+	var escape := InputEventKey.new()
+	escape.pressed = true
+	escape.keycode = KEY_ESCAPE
+	panel.input(escape)
+	h.check(panel.incoming.is_empty() and panel.library.items.is_empty(),"取消在线预览不写入")
+	panel._download()
+	mock.answer(200,item.code)
+	panel._dialog_action("confirm")
 	h.check(panel.scope == "local" and panel.pick.get("remote",false) and not panel.pick.get("mine",true), "下载回放成为本机副本")
 	panel._change("favorite", true)
 	h.eq(mock.next().get("data"), {"p_id":item.id,"p_rating":0.0,"p_favorite":true}, "收藏不附带账号")
@@ -249,6 +259,8 @@ static func _workshop(h: TestHarness, mock: Transport) -> void:
 	mock.answer(200, [Gallery.summary(other)])
 	panel._download()
 	mock.answer(200, other.code)
+	h.check(panel.dialog=="preview" and panel.verifier==null and panel.library.items.is_empty(),"预览分享关卡不自动复算")
+	panel._dialog_action("confirm")
 	h.check(panel.verifier != null and panel.library.items.is_empty(), "下载关卡必须完成复算")
 	while panel.verifier != null:
 		panel.advance()

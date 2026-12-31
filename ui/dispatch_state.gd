@@ -31,11 +31,25 @@ var markers := {}
 var pick_radius := 0.0
 var endpoint := -1
 var _map_rect := Rect2()
+var source_id := -1
+var discarding := false
+var _undo: Array[Dictionary] = []
+var _redo: Array[Dictionary] = []
+var confirming := false
+var explaining := false
 
 
 func open(world: Simulation, running: bool, selected: MetroLine = null, rider: Passenger = null,
 		station: Station = null) -> void:
 	active = true
+	discarding = false
+	_undo.clear()
+	_redo.clear()
+	hits.clear()
+	confirming = false
+	explaining = false
+	focus_key = ""
+	source_id = station.id if station != null else -1
 	resume = running
 	sim = world
 	book = Journeys.new(sim)
@@ -55,6 +69,12 @@ func open(world: Simulation, running: bool, selected: MetroLine = null, rider: P
 
 func close() -> void:
 	active = false
+	discarding = false
+	_undo.clear()
+	_redo.clear()
+	source_id = -1
+	confirming = false
+	explaining = false
 	trial = null
 	sim = null
 	line = null
@@ -117,6 +137,36 @@ func changes() -> Dictionary:
 	return edits
 
 
+## 只收集真正变更的排班。浏览线路不会制造撤销步，也不保存整个模拟或试跑副本。
+func _snapshot() -> Dictionary:
+	return {"drafts": changes().duplicate(true), "route": line.id if line != null else -1, "train": train_id}
+
+
+func _remember(before: Dictionary) -> void:
+	if before.drafts == changes():
+		return
+	_undo.append(before)
+	if _undo.size() > 80:
+		_undo.pop_front()
+	_redo.clear()
+	trial = null
+
+
+func _restore_step(source: Array[Dictionary], target: Array[Dictionary]) -> void:
+	if source.is_empty():
+		return
+	target.append(_snapshot())
+	var previous: Dictionary = source.pop_back()
+	drafts = previous.drafts
+	_set_line(sim.network.line_by_id(previous.route))
+	if line != null and spec.sections.has(previous.train):
+		train_id = previous.train
+	trial = null
+	compare_page = 0
+	focus_key = ""
+	feedback = ""
+
+
 func problem() -> String:
 	for id in drafts:
 		var message := Schedule.error(sim.network.line_by_id(id), drafts[id])
@@ -125,25 +175,26 @@ func problem() -> String:
 	return ""
 
 
-func _apply() -> void:
+func _apply() -> bool:
 	var issue := problem()
 	if issue != "":
 		_notify(issue, true)
-		return
+		return false
 	var edits := changes()
 	if edits.is_empty():
 		_notify(Loc.t("没有待应用的改动", "No pending changes"))
-		return
+		return false
 	for edit in edits.values():
 		if not Schedule.apply(sim, edit):
 			_notify(Loc.t("车队已变，请重新打开调度室", "Fleet changed. Reopen dispatch."), true)
-			return
+			return false
 	book = Journeys.new(sim)
 	if not person.is_empty():
 		_track(book.locate(person.passenger))
 	trial = null
 	_switch(TIMETABLE)
 	_notify(Loc.t("已应用 %d 条线路的调度方案", "Applied schedules to %d route(s)") % edits.size())
+	return true
 
 
 func _run() -> void:
@@ -267,24 +318,55 @@ func _cycle(step: int) -> void:
 			flow_page = posmod(flow_page + step, maxi(1, ceili(flow_rows.size() / float(PAGE))))
 			highlight = flow_page * PAGE
 		TRIAL:
-			compare_page = posmod(compare_page + step, maxi(1, ceili(_comparisons(changes()).size() / 3.0)))
+			compare_page = posmod(compare_page + step, maxi(1, _comparisons(changes()).size()))
 
 
 func input(event: InputEvent) -> bool:
 	var action := ""
 	if event is InputEventKey and event.pressed and not event.echo:
+		action = nav_key(event)
+		if action == "@focus":
+			return false
 		match event.keycode:
 			KEY_ESCAPE, KEY_D: action = "close"
+			KEY_Z: action = "redo" if event.shift_pressed else "undo"
+			KEY_Y: action = "redo"
 			KEY_1, KEY_2, KEY_3, KEY_4: action = "tab%d" % (event.keycode - KEY_1)
 			KEY_LEFT: action = "prev"
 			KEY_RIGHT: action = "next"
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		focus_key = ""
 		action = hit(event.position)
-		if action == "":
+		if action == "" and not confirming and not explaining and not discarding:
 			feedback = ""
+			var before := _snapshot()
 			_select_marker(event.position)
+			_remember(before)
 			return false
 	if action.is_empty():
+		return false
+	if discarding:
+		if action == "discard":
+			close()
+			return true
+		if action in ["dismiss", "close"]:
+			discarding = false
+			focus_key = ""
+			hits.clear()
+		return false
+	if confirming or explaining:
+		if confirming and action == "confirm":
+			confirming = false
+			focus_key = ""
+			if _apply():
+				var message := feedback
+				close()
+				h.show_toast(message)
+				return true
+		elif action in ["close", "dismiss"]:
+			confirming = false
+			explaining = false
+			focus_key = ""
 		return false
 	feedback = ""
 	if trial != null and not trial.ended:
@@ -293,8 +375,23 @@ func input(event: InputEvent) -> bool:
 			_notify(Loc.t("已停止试运营，原局未变", "Trial stopped. Live game unchanged."))
 		return false
 	if action == "close":
+		if endpoint >= 0:
+			endpoint = -1
+			return false
+		if not changes().is_empty():
+			discarding = true
+			focus_key = "dismiss"
+			hits.clear()
+			return false
 		close()
 		return true
+	if action in ["undo","redo"]:
+		if tab == TIMETABLE:
+			if action == "undo":
+				_restore_step(_undo, _redo)
+			else:
+				_restore_step(_redo, _undo)
+		return false
 	if action.begins_with("tab"):
 		_switch(int(action.substr(3)))
 		return false
@@ -304,15 +401,31 @@ func input(event: InputEvent) -> bool:
 	if action == "watch" and not person.is_empty():
 		var watch = h.controls.watch
 		watch.set_rider(null if watch.rider == person.passenger else person.passenger)
+		if watch.rider != null:
+			h.controls.select_station(-1)
 		if changes().is_empty():
 			close()
 			return true
 		return false
 	if action == "apply":
-		_apply()
+		var issue := problem()
+		if not issue.is_empty():
+			_notify(issue, true)
+		elif changes().is_empty():
+			_notify(Loc.t("没有待应用的改动", "No pending changes"))
+		else:
+			confirming = true
+			focus_key = "dismiss"
+		return false
+	if action == "why":
+		explaining = true
+		focus_key = "dismiss"
 		return false
 	match tab:
-		TIMETABLE: _edit(action)
+		TIMETABLE:
+			var before := _snapshot()
+			_edit(action)
+			_remember(before)
 		JOURNEY:
 			if action == "trip_page":
 				trip_page = posmod(trip_page + 1, maxi(1, ceili(trip.legs.size() / 4.0)))
@@ -329,8 +442,11 @@ func input(event: InputEvent) -> bool:
 				_flows()
 		TRIAL:
 			if action.begins_with("duration"):
-				duration = int(action.substr(8))
-				trial = null
+				var choice := int(action.substr(8))
+				if choice != duration:
+					duration = choice
+					if trial != null:
+						_run()
 			elif action == "start":
 				_run()
 	return false

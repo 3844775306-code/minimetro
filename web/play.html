@@ -47,6 +47,20 @@
     const pick = (zh, english) => en ? english : zh;
     const el = id => document.getElementById(id);
     const track = el('track');
+    // Godot 4.7 reuses a single input for its touch keyboard. It calls
+    // setSelectionRange immediately after focus, which fails on type=email.
+    // Keep the email keyboard and switch to a selectable field before that call.
+    document.addEventListener('focus', event => {
+      const field = event.target;
+      if (!(field instanceof HTMLInputElement) || field.parentElement !== el('canvas').parentElement) return;
+      const mail = field.type === 'email';
+      if (mail) field.type = 'text';
+      field.inputMode = mail ? 'email' : (field.inputmode || '');
+      field.spellcheck = false;
+      field.setAttribute('autocapitalize', 'none');
+      field.setAttribute('autocorrect', 'off');
+      field.autocomplete = 'off';
+    }, true);
     if (en) {
       document.documentElement.lang = 'en';
       document.title = 'Railweft · Play online';

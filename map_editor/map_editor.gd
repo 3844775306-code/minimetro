@@ -7,10 +7,17 @@ const LAND := Color("#F3EFE6")
 const TerrainInk := preload("res://view/terrain_ink.gd")
 const WATER := TerrainInk.WATER
 const BRUSHES := {"water": Color("#3086AC"), "hill": Color("#47764A"), "reserve": TerrainInk.FORBIDDEN}
-const DESK := Color("#D8D0C1")
-const INK := Color("#2B2B2B")
-const MUTED := Color("#7C7568")
-const PAPER := Color("#FBF8F1")
+const Style := preload("res://ui/rail_style.gd")
+var panel := preload("res://ui/terrain_editor.gd").new(self)
+var navigation := preload("res://ui/panel_navigation.gd").new()
+var font: Font
+var strong_font: Font
+var type_scale := 1.0
+var reduce_motion := false
+var field: LineEdit
+var pending := {}
+var dialog := ""
+var error := ""
 
 var rivers: Array[PackedVector2Array] = []
 var mountains: Array[PackedVector2Array] = []
@@ -27,18 +34,17 @@ var drawing := false
 var map_origin := Vector2.ZERO
 var map_scale := 1.0
 var editing_id := ""
-var _buttons: Array = []
+var _redo_stack: Array = []
 var _undo_stack: Array = []
 var _toast := ""
 var _toast_left := 0.0
-var _font: Font
 var _shot_path := ""
 var _demo_editor := false
 var _submitting := false
 var _emulation := true
 var _finger := -1
+var _oversampling := 0.0
 var _saved_state := []
-var _leave_until := 0
 
 
 func _ready() -> void:
@@ -51,7 +57,31 @@ func _ready() -> void:
 			_shot_path = arg.trim_prefix("--shot=")
 		elif arg == "--editor-demo":
 			_demo_editor = true
-	_font = UiFonts.get_font()
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_oversampling = get_viewport().oversampling_override
+	_viewport_changed()
+	font = UiFonts.get_font()
+	strong_font = UiFonts.get_font(UiFonts.ACTION, true)
+	type_scale = Profile.FONT_SCALES[int(Save.get_setting("font_step",0))]
+	reduce_motion = Save.get_setting("reduce_motion",false)
+	field = LineEdit.new()
+	field.visible = false
+	field.max_length = CustomMapStore.FILE_LIMIT
+	field.add_theme_font_override("font",font)
+	field.add_theme_color_override("font_color",Style.INK)
+	field.add_theme_color_override("font_uneditable_color",Style.INK)
+	field.add_theme_color_override("caret_color",Style.INK)
+	var border := StyleBoxFlat.new()
+	border.bg_color = Style.WHITE
+	border.border_color = Style.TEAL
+	border.set_border_width_all(3)
+	border.set_corner_radius_all(12)
+	border.content_margin_left = 20
+	border.content_margin_right = 20
+	for key in ["normal","focus","read_only"]:
+		field.add_theme_stylebox_override(key,border)
+	add_child(field)
+	resized.connect(_viewport_changed)
 	# 恢复上次最后保存的自定义地图，方便继续修改
 	var maps := CustomMapStore.load_maps()
 	if not maps.is_empty():
@@ -74,10 +104,13 @@ func _capture_and_quit() -> void:
 	var image := get_viewport().get_texture().get_image()
 	var err := image.save_png(_shot_path)
 	print("EDITOR_SCREENSHOT ", _shot_path, " err=", err)
+	await Audio.finish()
 	get_tree().quit(0 if err == OK else 1)
 
 
 func _process(delta: float) -> void:
+	if navigation.needs_redraw():
+		queue_redraw()
 	if _toast_left > 0.0:
 		_toast_left = maxf(0.0, _toast_left - delta)
 		if _toast_left <= 0.0:
@@ -94,10 +127,17 @@ func _apply_map(map: Dictionary) -> void:
 	_name = city.name_zh
 	_dirty = true
 	editing_id = city.id
-	width = float(map.get("width", 100.0))
+	width = clampf(float(map.get("width",100)),40,240)
+
+
+func _viewport_changed() -> void:
+	_cancel_stroke()
+	var win := DisplayServer.window_get_size()
+	get_viewport().oversampling_override = 1.0 if win.x > 0 and win.x < win.y and win.x < 1500 else _oversampling
 
 
 func _exit_tree() -> void:
+	get_viewport().oversampling_override = _oversampling
 	Input.emulate_mouse_from_touch = _emulation
 
 
@@ -108,29 +148,113 @@ func _notification(what: int) -> void:
 		_back()
 	elif what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT]:
 		_cancel_stroke()
-		_leave_until = 0
+		panel.focus_key = ""
 
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo:
+func _input(event: InputEvent) -> void:
+	if navigation.handle(event,panel):
+		get_viewport().set_input_as_handled()
+		queue_redraw()
 		return
-	if event.keycode == KEY_ESCAPE:
-		get_viewport().set_input_as_handled()
-		_back()
-	elif event.ctrl_pressed and event.keycode in [KEY_Z, KEY_S] and not drawing:
-		get_viewport().set_input_as_handled()
-		_run_action("undo" if event.keycode == KEY_Z else "save")
+	if event is InputEventKey and event.pressed and not event.echo:
+		var action := ""
+		if event.keycode == KEY_ESCAPE:
+			action = "back"
+		elif field.visible and event.keycode not in [KEY_ENTER,KEY_KP_ENTER]:
+			return
+		elif field.visible:
+			action = "confirm"
+		elif not drawing and dialog=="" and (event.ctrl_pressed or event.keycode in [KEY_Z, KEY_Y]):
+			match event.keycode:
+				KEY_Z: action = "redo" if event.shift_pressed else "undo"
+				KEY_Y: action = "redo"
+				KEY_S: action = "save"
+		elif not drawing:
+			action = panel.nav_key(event)
+		if action!="":
+			get_viewport().set_input_as_handled()
+			_run_action(action)
 
 
 func _back() -> void:
 	if drawing:
 		_cancel_stroke()
+	elif dialog!="":
+		_dismiss()
+	elif _state() != _saved_state:
+		_ask("leave")
+	else:
+		get_tree().change_scene_to_file("res://main.tscn")
+
+
+func _ask(kind: String) -> void:
+	dialog = kind
+	error = ""
+	panel.hits.clear()
+	panel.focus_key = "cancel"
+	queue_redraw()
+
+
+func _dismiss() -> void:
+	field.release_focus()
+	field.visible = false
+	field.text = ""
+	dialog = ""
+	pending = {}
+	error = ""
+	panel.hits.clear()
+	panel.focus_key = ""
+	queue_redraw()
+
+
+func _confirm() -> void:
+	match dialog:
+		"leave":
+			get_tree().change_scene_to_file("res://main.tscn")
+		"upload":
+			_dismiss()
+			_upload_map()
+		"import": _import_share(field.text)
+		"preview":
+			_remember()
+			_apply_map(pending)
+			editing_id = ""
+			_dismiss()
+			_toast_now(Loc.t("已打开草稿，可撤销本次导入","Copy opened. Undo to restore your draft."))
+		"share":
+			if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+				DisplayServer.clipboard_set(field.text)
+				_dismiss()
+				_toast_now(Loc.t("已复制地图分享码","Map code copied"))
+			else:
+				field.select_all()
+				error = Loc.t("请手动复制选中的分享码。","Copy the selected code manually.")
+				queue_redraw()
+
+
+func _open_field(kind: String, value := "") -> void:
+	_ask(kind)
+	field.editable = kind=="import"
+	field.text = value
+	field.visible = true
+	field.grab_focus()
+	field.select_all()
+
+
+func _swap(source: Array, target: Array) -> void:
+	if source.is_empty():
 		return
-	if _state() != _saved_state and Time.get_ticks_msec() >= _leave_until:
-		_toast_now(Loc.t("地图尚未保存，再按一次返回可放弃修改。", "Unsaved map. Press Back again to discard changes."))
-		_leave_until = Time.get_ticks_msec() + 2600
-		return
-	get_tree().change_scene_to_file("res://main.tscn")
+	target.append(_state())
+	var snap: Array = source.pop_back()
+	rivers = snap[0]
+	mountains = snap[1]
+	reserves = snap[2]
+	reasons = snap[3]
+	editing_id = snap[4]
+	_name = snap[5]
+	width = snap[6]
+	_dirty = true
+	_toast = ""
 
 
 func _cancel_stroke() -> void:
@@ -143,11 +267,17 @@ func _cancel_stroke() -> void:
 func _begin_stroke(pos: Vector2, pointer: int) -> void:
 	if drawing:
 		return
-	var action := _button_at(pos)
+	var action := panel.hit(pos)
+	if pointer >= 0:
+		var safe := _map_rect() if dialog=="" else (field.get_global_rect() if field.visible else Rect2())
+		var dp := preload("res://input/map_gestures.gd").units_per_dp(get_viewport())
+		action = panel.touch_hit(pos,dp,safe)
+		if action!="":
+			navigation._pressed(panel,action)
 	if action != "":
 		_run_action(action)
-	elif _map_rect().has_point(pos):
-		_leave_until = 0
+	elif dialog=="" and _map_rect().has_point(pos):
+		panel.focus_key = ""
 		_finger = pointer
 		drawing = true
 		current_center = PackedVector2Array([_screen_to_world(pos)])
@@ -185,10 +315,11 @@ func _add_point(screen_pos: Vector2) -> void:
 
 
 func _state() -> Array:
-	return [rivers.duplicate(), mountains.duplicate(), reserves.duplicate(), reasons.duplicate(), editing_id, _name]
+	return [rivers.duplicate(), mountains.duplicate(), reserves.duplicate(), reasons.duplicate(), editing_id, _name, width]
 
 
 func _remember() -> void:
+	_redo_stack.clear()
 	_undo_stack.append(_state())
 	if _undo_stack.size() > 64:
 		_undo_stack.pop_front()
@@ -220,7 +351,13 @@ func _run_action(action: String) -> void:
 	if action == "back":
 		_back()
 		return
-	_leave_until = 0
+	if dialog!="":
+		if action=="confirm":
+			_confirm()
+		elif action=="cancel":
+			_dismiss()
+		queue_redraw()
+		return
 	match action:
 		"water", "hill", "reserve":
 			brush = action
@@ -237,16 +374,8 @@ func _run_action(action: String) -> void:
 			if action == "new":
 				editing_id = ""
 				_name = ""
-		"undo":
-			if not _undo_stack.is_empty():
-				var snap: Array = _undo_stack.pop_back()
-				rivers = snap[0]
-				mountains = snap[1]
-				reserves = snap[2]
-				reasons = snap[3]
-				editing_id = snap[4]
-				_name = snap[5]
-				_dirty = true
+		"undo": _swap(_undo_stack,_redo_stack)
+		"redo": _swap(_redo_stack,_undo_stack)
 		"width_minus":
 			width = maxf(40.0, width - 20.0)
 		"width_plus":
@@ -256,9 +385,11 @@ func _run_action(action: String) -> void:
 		"share":
 			_share_map()
 		"upload":
-			_upload_map()
+			if not _map_data().is_empty():
+				_ask("upload")
 		"import":
-			_import_share()
+			# 粘贴由玩家主动触发，避免打开空白输入页就读取系统剪贴板。
+			_open_field("import","")
 	queue_redraw()
 
 
@@ -293,9 +424,7 @@ func _share_map() -> void:
 	var map := _map_data()
 	if map.is_empty():
 		return
-	var code := CustomMapStore.share_code(map)
-	DisplayServer.clipboard_set(code)
-	_toast_now(Loc.t("分享码已复制，共 %d 字符", "Copied %d characters to the clipboard") % code.length())
+	_open_field("share",CustomMapStore.share_code(map))
 
 
 func _upload_map() -> void:
@@ -319,15 +448,16 @@ func _upload_result(state: String) -> void:
 		_: _toast_now(Loc.t("未能上传，请检查网络或地图数据。", "Upload failed. Check the connection or the map."))
 
 
-func _import_share() -> void:
-	var map := CustomMapStore.decode_share(DisplayServer.clipboard_get())
+func _import_share(code: String) -> void:
+	var map := CustomMapStore.decode_share(code)
 	if map.is_empty():
-		_toast_now(Loc.t("剪贴板里没有有效分享码", "No valid code on the clipboard"))
+		error = Loc.t("分享码无效，原有地图未改动。","Invalid code. Your map is unchanged.")
+		queue_redraw()
 		return
-	_remember()
-	_apply_map(map)
-	editing_id = ""
-	_toast_now(Loc.t("已从剪贴板导入地图", "Map imported"))
+	_dismiss()
+	pending = map
+	panel._preview_rect = Rect2()
+	_ask("preview")
 
 
 func _toast_now(text: String) -> void:
@@ -337,13 +467,10 @@ func _toast_now(text: String) -> void:
 
 
 func _map_rect() -> Rect2:
-	var vp := get_viewport_rect().size
-	var avail := Vector2(vp.x - 90.0, vp.y - 340.0)
-	map_scale = minf(avail.x / WORLD.x, avail.y / WORLD.y)
-	map_scale = maxf(map_scale, 0.1)
-	var size := WORLD * map_scale
-	map_origin = Vector2((vp.x - size.x) * 0.5, 227.0 + (avail.y - size.y) * 0.5)
-	return Rect2(map_origin, size)
+	var area := panel.map_bounds(get_viewport_rect().size)
+	map_scale = area.size.x/WORLD.x
+	map_origin = area.position
+	return area
 
 
 func _screen_to_world(screen_pos: Vector2) -> Vector2:
@@ -354,17 +481,21 @@ func _world_to_screen(world_pos: Vector2) -> Vector2:
 	return map_origin + world_pos * map_scale
 
 
-func _button_at(pos: Vector2) -> String:
-	for raw in _buttons:
-		var button: Dictionary = raw
-		if (button["rect"] as Rect2).has_point(pos):
-			return String(button["action"])
-	return ""
+func _tip() -> String:
+	if not drawing and _map_rect().has_point(get_local_mouse_position()):
+		var zone := TerrainSurvey.index_at(_screen_to_world(get_local_mouse_position()), reserves)
+		if zone >= 0 and zone < reasons.size():
+			var info: Array = CustomMapStore.REASONS[reasons[zone]]
+			return Loc.t("禁建 · %s","Protected · %s") % Loc.t(info[0],info[1])
+	match brush:
+		"water": return Loc.t("拖动画出水系。跨越连续水面需要一座桥。","Drag to paint water. Each crossing uses a bridge.")
+		"hill": return Loc.t("轻点或拖动形成山脊。穿山需要隧道。","Tap or drag to add hills. Trains need tunnels here.")
+		_: return Loc.t("选择禁建原因后，轻点或拖动标出范围。","Choose a reason, then tap or drag to protect an area.")
 
 
 func _draw() -> void:
 	var vp := get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, vp), DESK)
+	draw_rect(Rect2(Vector2.ZERO, vp), Style.PAPER)
 	_map_rect()
 	# 地图本体
 	draw_set_transform(map_origin, 0.0, Vector2(map_scale, map_scale))
@@ -385,60 +516,5 @@ func _draw() -> void:
 			draw_polyline(current_center, color, width, true)
 		draw_circle(current_center[-1], width * 0.5, color, true, -1, true)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	_buttons.clear()
-	var cx := vp.x * 0.5
-	var start := cx - 858
-	_text_centered(Loc.t("地图编辑器", "Map editor"), start + 133, 75, 38, INK)
-	var nav := [
-		["new", Loc.t("新建", "New")], ["undo", Loc.t("撤销", "Undo")],
-		["clear", Loc.t("清空", "Clear")], ["save", Loc.t("保存", "Save")],
-		["share", Loc.t("分享码", "Copy code")], ["import", Loc.t("导入", "Import")],
-		["upload", Loc.t("上传大厅", "Upload")], ["back", Loc.t("返回", "Back")],
-	]
-	for i in nav.size():
-		_button(nav[i][0], nav[i][1], Rect2(start + 295 + i * 179, 24, 165, 72),
-			Color("#086F71") if nav[i][0] == "save" else Color.TRANSPARENT)
-	var tools := [
-		["water", Loc.t("水域 · 桥梁", "Water · bridge")],
-		["hill", Loc.t("山地 · 隧道", "Hills · tunnel")],
-		["reserve", Loc.t("禁建区", "No-build zone")],
-	]
-	for i in tools.size():
-		var key: String = tools[i][0]
-		_button(key, tools[i][1], Rect2(start + 234 * i, 120, 220, 78),
-			BRUSHES[key] if brush == key else Color.TRANSPARENT)
-	var row: Array = CustomMapStore.REASONS[reason]
-	_button("reason", Loc.t("原因 · %s  ›", "Reason · %s  ›") % Loc.t(row[0], row[1]),
-		Rect2(start + 702, 120, 506, 78), Color.TRANSPARENT)
-	_button("width_minus", "−", Rect2(start + 1255, 120, 104, 78), Color.TRANSPARENT)
-	_text_centered(Loc.t("笔宽 %d", "Size %d") % int(width), start + 1485, 169, 26, INK)
-	_button("width_plus", "+", Rect2(start + 1610, 120, 104, 78), Color.TRANSPARENT)
-	var tip := Loc.t("拖动绘制地形，点击“原因”切换下一块禁建区的用途", "Drag to paint. Select Reason to set the next protected area.")
-	if not drawing:
-		var zone := TerrainSurvey.index_at(_screen_to_world(get_local_mouse_position()), reserves)
-		if zone >= 0 and zone < reasons.size():
-			var info: Array = CustomMapStore.REASONS[reasons[zone]]
-			tip = Loc.t("禁建 · %s", "No building · %s") % Loc.t(info[0], info[1])
-	_text_centered(_toast if _toast != "" else tip, cx, vp.y - 69.0, 25, INK)
-	_text_centered(Loc.t("%d 片水域    %d 处山地    %d 个禁建区", "%d waters    %d ridges    %d no-build zones")
-		% [rivers.size(), mountains.size(), reserves.size()], cx, vp.y - 26.0, 22, Color("#57574E"))
-
-
-func _button(action: String, caption: String, rect: Rect2, selected: Color) -> void:
-	_buttons.append({"action": action, "rect": rect})
-	var active := selected.a > 0
-	var over := rect.has_point(get_local_mouse_position())
-	var poly := DrawUtil.rounded_rect(rect, 16, 8)
-	draw_colored_polygon(poly, selected if active else (Color.WHITE if over else PAPER))
-	draw_polyline(DrawUtil.closed(poly), Color(INK, 0.32 if over else 0.13), 2.0, true)
-	_text_centered(caption, rect.get_center().x, rect.get_center().y + 10, 27,
-		Color.WHITE if active else INK)
-
-
-func _text_centered(text: String, center_x: float, baseline_y: float, size: int,
-		color: Color) -> void:
-	if _font == null:
-		return
-	var w := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, size).x
-	draw_string(_font, Vector2(center_x - w * 0.5, baseline_y), text,
-		HORIZONTAL_ALIGNMENT_LEFT, -1.0, size, color)
+	panel.draw(vp)
+	navigation.draw(panel)

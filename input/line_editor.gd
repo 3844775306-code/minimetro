@@ -19,11 +19,13 @@ extends Node2D
 
 signal construction_committed
 signal passenger_picked(person: Passenger)
+signal station_picked(id: int)
+signal station_snapped(station: Station)
 signal toast_requested(message: String)
 ## 没有手势在进行时按 Esc：交给外层打开暂停/设置菜单。
 signal settings_requested
 
-enum State { IDLE, DRAFT, REORDER, SEGMENT, TRAIN, CARRIAGE, STOCK, LOOP, PASSENGER }
+enum State { IDLE, DRAFT, REORDER, SEGMENT, TRAIN, CARRIAGE, STOCK, LOOP, PASSENGER, PICK_STATION }
 
 signal stock_drop_requested(kind: String, pos: Vector2)
 
@@ -62,15 +64,22 @@ var touch_mode := false
 var touch_unit := 1.0
 var touch_bends := false
 var show_counts := false
+var compact_riders := false
+var inspected_id := -1
 var _passenger: Passenger
+const Signage := preload("res://ui/rail_style.gd")
 var works_hint := ""
+var works_quote := {}
+var preview_segments: Array[PackedVector2Array] = []
+var preview_color := Color.WHITE
+var _last_detour := false
 var works_blocked := false
 var _preview_key := []
 var _preview_plan: TerrainSurvey
 var _last_notice: TerrainSurvey
 const Planner := preload("res://model/route_planner.gd")
 var planner: Planner
-var comparison := PackedStringArray()
+var comparison: Array[Dictionary] = []
 var _idle_pointer := 0.0
 var _initial_strategy := -1
 
@@ -146,7 +155,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			cursor = get_canvas_transform().affine_inverse() * event.position
 			if event.pressed:
-				begin_gesture(cursor, event.shift_pressed or touch_bends)
+				begin_gesture(cursor, event.shift_pressed or touch_bends, true, station_picked.has_connections())
 			else:
 				end_gesture(cursor)
 		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
@@ -219,7 +228,7 @@ func _cooling(line: MetroLine, station: Station) -> bool:
 # 公开手势 API（测试直接调用）
 # ---------------------------------------------------------------------------
 
-func begin_gesture(pos: Vector2, keep_bends := false, inspect := true) -> bool:
+func begin_gesture(pos: Vector2, keep_bends := false, inspect := true, defer_line := false) -> bool:
 	_keep_bends = keep_bends
 	if network == null:
 		return false
@@ -241,7 +250,7 @@ func begin_gesture(pos: Vector2, keep_bends := false, inspect := true) -> bool:
 	_refresh_hover(pos)
 
 	if inspect and simulation != null and simulation.is_development():
-		_passenger = PassengerLayer.pick(network, pos, touch_mode, show_counts)
+		_passenger = PassengerLayer.pick(network, pos, touch_mode, show_counts, compact_riders, inspected_id)
 		if _passenger != null:
 			state = State.PASSENGER
 			return true
@@ -267,6 +276,10 @@ func begin_gesture(pos: Vector2, keep_bends := false, inspect := true) -> bool:
 
 	var st := network.station_at(pos, station_radius())
 	if st != null:
+		if defer_line and simulation != null and simulation.mission == null:
+			# 单击读站信息不应创建一站草稿，更不能消耗下一个可用线号。
+			state = State.PICK_STATION
+			return true
 		var middle_line := _middle_line_of(st)
 		if middle_line != null:
 			_begin_reorder(middle_line, st)
@@ -296,7 +309,7 @@ func begin_gesture(pos: Vector2, keep_bends := false, inspect := true) -> bool:
 func move_gesture(pos: Vector2) -> void:
 	if not _dragging:
 		return
-	if state == State.PASSENGER:
+	if state in [State.PASSENGER, State.PICK_STATION]:
 		if pos.distance_to(_press_pos) < (14.0 if touch_mode else TAP_MAX_MOVE):
 			return
 		# 只有轻点打开行程。拖过阈值时按原按下位置重新交给调车或画线。
@@ -345,6 +358,12 @@ func end_gesture(pos: Vector2) -> void:
 		if picked != null:
 			passenger_picked.emit(picked)
 		return
+	# 手指点站使用松手判定。先还原单站草稿，再交给界面按稳定编号找回车站。
+	var tapped: Station
+	if state in [State.DRAFT, State.REORDER, State.LOOP, State.TRAIN, State.CARRIAGE, State.PICK_STATION] \
+			and not _gesture_dirty and not _fleet_dragging \
+			and _press_pos.distance_to(pos) < (15.0 if touch_mode else TAP_MAX_MOVE):
+		tapped = network.station_at(_press_pos, station_radius())
 	match state:
 		State.DRAFT:
 			if _loop_candidate and _draft_line != null and _draft_line.stops.size() >= 3:
@@ -377,8 +396,10 @@ func end_gesture(pos: Vector2) -> void:
 		State.LOOP:
 			if not _loop_hold_broken:
 				_drop_pending_undo()
-	_reset_gesture()
+	_reset_gesture(tapped != null)
 	_request_redraw()
+	if tapped != null:
+		station_picked.emit(tapped.id)
 
 
 func cancel_gesture() -> void:
@@ -388,7 +409,7 @@ func cancel_gesture() -> void:
 	if state == State.SEGMENT and _segment_removed:
 		_restore_pending_undo()
 	# 资源和车辆拖动在松手时才提交，没有压入线路快照。
-	if state in [State.SEGMENT, State.STOCK, State.TRAIN, State.CARRIAGE, State.PASSENGER]:
+	if state in [State.SEGMENT, State.STOCK, State.TRAIN, State.CARRIAGE, State.PASSENGER, State.PICK_STATION]:
 		_dragging = false
 		_reset_gesture()
 		_request_redraw()
@@ -603,6 +624,8 @@ func _apply_plan(line: MetroLine, plan: TerrainSurvey) -> void:
 func _accept(line: MetroLine, plan: TerrainSurvey) -> bool:
 	var reason := _reason(line, plan)
 	# 指针在同一座站上抖动时只提示一次。
+	if reason.is_empty():
+		_last_detour = plan.rerouted
 	if plan != _last_notice:
 		if not reason.is_empty():
 			toast_requested.emit(reason)
@@ -666,14 +689,13 @@ func _show_choices(line: MetroLine, candidates: Array[TerrainSurvey]) -> void:
 	for plan in candidates:
 		var cost := plan.cost()
 		var seconds := Routing.journey_seconds(Routing.leg_seconds(plan.path, level, plan))
-		var label := Loc.t("%.2f km · %.1f 秒 · 桥%d 隧%d", "%.2f km · %.1fs · %dB %dT") % [
-			plan.path.total_length / 100.0, seconds, cost.x, cost.y]
+		var row := {"length": plan.path.total_length / 100.0, "seconds": seconds, "cost": cost}
 		if simulation != null and simulation.is_development():
 			var delta := simulation.construction_delta(line, plan)
 			if state == State.DRAFT and not _undo.is_empty():
 				delta += simulation.construction_total() - int(_undo.back().capital)
-			label += Loc.t(" · %d 金", " · %d coins") % delta
-		comparison.append(label)
+			row.coins = -delta
+		comparison.append(row)
 
 
 func cycle_strategy(direction := 1) -> void:
@@ -743,6 +765,7 @@ func _extend_with(st: Station) -> void:
 	network.touch()
 	_notify_edited(_draft_line)
 	_gesture_dirty = true
+	station_snapped.emit(st)
 
 
 ## 拖回对侧端点（首站↔末站）时进入"可闭合成环"状态；松手即闭合。
@@ -777,6 +800,7 @@ func _close_loop() -> void:
 	network.touch()
 	_notify_edited(_draft_line)
 	_gesture_dirty = true
+	station_snapped.emit(hover_station if hover_station != null else _draft_line.stops[0])
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +1015,7 @@ func _apply_segment_insert() -> void:
 	network.touch()
 	_notify_edited(line)
 	_gesture_dirty = true
+	station_snapped.emit(st)
 
 
 ## 命中哪条线、哪一段（按最近距离）。
@@ -1318,6 +1343,7 @@ func _reorder_update() -> void:
 			_swap_cooldown = SWAP_COOLDOWN
 			network.touch()
 			_notify_edited(_reorder_line)
+			station_snapped.emit(other)
 			return
 
 
@@ -1555,7 +1581,10 @@ func _apply_snapshot(snap: Dictionary) -> void:
 	_hover_after_change()
 
 
-func _reset_gesture() -> void:
+func _reset_gesture(tapped_station := false) -> void:
+	# 抬手后没有悬停指针。只有主动点站时，才保留该站的详情和目的地。
+	if touch_mode and not tapped_station:
+		hover_station = null
 	if simulation != null:
 		simulation.reserved_refund = 0
 	if _gesture_dirty:
@@ -1571,6 +1600,9 @@ func _reset_gesture() -> void:
 	_idle_pointer = 0.0
 	_last_notice = null
 	works_hint = ""
+	works_quote.clear()
+	preview_segments.clear()
+	_last_detour = false
 	works_blocked = false
 	state = State.IDLE
 	_draft_line = null
@@ -1656,6 +1688,8 @@ func _draw_directions() -> void:
 
 func _draw() -> void:
 	works_hint = ""
+	works_quote.clear()
+	preview_segments.clear()
 	works_blocked = false
 	if network == null:
 		return
@@ -1695,6 +1729,12 @@ func plan_summary(line: MetroLine, plan: TerrainSurvey) -> String:
 	var previous := Routing.journey_seconds(Routing.leg_seconds(before.path, level, before))
 	var change := " (%+.1f)" % (seconds - previous) if previous > 0 else ""
 	var costs := plan.cost()
+	works_quote = {
+		"length": plan.path.total_length / 100.0, "seconds": seconds, "difference": seconds - previous,
+		"has_base": previous > 0, "cost": costs, "delta": costs - before.cost(),
+		"detour": plan.rerouted or (_last_detour and line == _draft_line and hover_station != null and line.has_station(hover_station)),
+		"route": line.id, "attached": hover_station != null and line.has_station(hover_station),
+	}
 	var label := Loc.t("%.1f 公里   约 %.1f 秒%s   桥 %d · 隧 %d",
 		"%.1f km   ~%.1f s%s   Bridges %d · Tunnels %d") % [
 		plan.path.total_length / 100.0, seconds, change, costs.x, costs.y]
@@ -1702,12 +1742,58 @@ func plan_summary(line: MetroLine, plan: TerrainSurvey) -> String:
 		var amount := simulation.construction_delta(line, plan)
 		if state == State.DRAFT and not _undo.is_empty():
 			amount += simulation.construction_total() - int(_undo.back().capital)
+		works_quote.coins = -amount
 		label += Loc.t("   金币 %+d", "   Coins %+d") % -amount
 	if plan.rerouted:
 		label += Loc.t("   自动绕行", "   Detour")
 	if state == State.DRAFT or (state == State.SEGMENT and hover_station != null):
 		label += "  ·  " + (Planner.title(network.strategy) if network.strategy >= 0 else Loc.t("Tab 比选", "Tab compare"))
 	return label
+
+
+## 断点只出现在待修的片段上。未改动的跨越先扣库存，以免把已有的桥标为缺桥。
+func _gap_offset(plan: TerrainSurvey, changed: Array, budget: Vector2i, to: Vector2) -> float:
+	var ranges: Array[Vector2] = []
+	var nearest := INF
+	var fallback := -1.0
+	for index in changed:
+		var a := plan.path.stop_offsets[index]
+		var b := plan.path.total_length if index+1 >= plan.path.stop_offsets.size() else plan.path.stop_offsets[index+1]
+		ranges.append(Vector2(a,b))
+		var d := minf(plan.path.sample(a).origin.distance_to(to), plan.path.sample(b).origin.distance_to(to))
+		if d < nearest:
+			nearest = d
+			fallback = (a+b)*0.5
+		if plan.blocked_index >= 0:
+			var pieces := Geometry2D.intersect_polyline_with_polygon(plan.path.points_between(a,b), level.restricted_zones[plan.blocked_index])
+			if not pieces.is_empty() and not pieces[0].is_empty():
+				var target: Vector2 = pieces[0][0]
+				return clampf(plan.path.nearest_distance(target),a,b)
+	for k in 2:
+		var spans := plan.water if k==0 else plan.tunnels
+		var shortfall := spans.size()-budget[k]
+		if shortfall <= 0:
+			continue
+		var candidates: Array[float] = []
+		for span in spans:
+			for segment in ranges:
+				if span.x < segment.y and span.y > segment.x:
+					candidates.append((maxf(span.x,segment.x)+minf(span.y,segment.y))*0.5)
+					break
+		if not candidates.is_empty():
+			return candidates[maxi(0,candidates.size()-shortfall)]
+	return fallback
+
+
+func _preview_path(path: PackedVector2Array, col: Color, width: float) -> void:
+	if path.size() < 2:
+		return
+	if touch_mode:
+		preview_color = col
+		preview_segments.append(path)
+	draw_polyline(path, Color(Signage.WHITE, 0.95), width+5.0, true)
+	for i in range(path.size()-1):
+		draw_dashed_line(path[i],path[i+1],col,width,13.0,true,true)
 
 
 func _draw_plan(line: MetroLine, stops: Array[Station], loop: bool, changed: Array, to: Vector2,
@@ -1720,28 +1806,46 @@ func _draw_plan(line: MetroLine, stops: Array[Station], loop: bool, changed: Arr
 		works_hint = plan_summary(line, plan)
 	if line == _draft_line and not comparison.is_empty():
 		changed = _draft_segments(stops, loop)
-	var col := Color("#C23634") if works_blocked else line.color
+	var col := Color("#D83C26") if works_blocked else line.color
 	var width := 6.0 if changed.size() == 2 else 8.0
+	var gap := _gap_offset(plan,changed,network.planning_budget(line),to) if works_blocked else -1.0
+	var radius := clampf(46.0 / maxf(0.5,get_canvas_transform().get_scale().x),32.0,61.0)
 	for index in changed:
 		var start := plan.path.stop_offsets[index]
 		var end := plan.path.total_length if index + 1 >= stops.size() else plan.path.stop_offsets[index + 1]
-		var path := plan.path.points_between(start, end)
-		for i in range(path.size() - 1):
-			draw_dashed_line(path[i], path[i + 1], Color(col, 0.9), width, 13.0, true, true)
+		if gap >= start and gap <= end:
+			if gap-radius > start:
+				_preview_path(plan.path.points_between(start,gap-radius),col,width)
+			if gap+radius < end:
+				_preview_path(plan.path.points_between(gap+radius,end),col,width)
+		else:
+			_preview_path(plan.path.points_between(start,end),col,width)
 		for span in plan.water:
 			if span.x >= start and span.x < end:
-				_mark_work(plan.path, span, Color("#256481"), false)
+				_mark_work(plan.path, span, Color("#256481"), false, gap)
 		for span in plan.tunnels:
 			if span.x >= start and span.x < end:
-				_mark_work(plan.path, span, Color("#385939"), true)
-	draw_circle(to, 7.0, col, true, -1.0, true)
+				_mark_work(plan.path, span, Color("#385939"), true, gap)
 	if works_blocked:
-		draw_line(to - Vector2(10, 10), to + Vector2(10, 10), col, 4.0, true)
-		draw_line(to - Vector2(10, -10), to + Vector2(10, -10), col, 4.0, true)
+		if gap >= 0.0:
+			var blocked := plan.path.sample(gap).origin
+			if blocked.distance_to(to) > radius+12:
+				_work_sign(blocked,"alert",col)
+		_work_sign(to, "close", col)
+	else:
+		draw_circle(to, 11.0, Signage.WHITE, true, -1.0, true)
+		draw_circle(to, 7.0, col, true, -1.0, true)
+
+
+func _work_sign(point: Vector2, symbol: String, tint: Color) -> void:
+	var k := clampf(1.42 / maxf(0.5, get_canvas_transform().get_scale().x), 0.76, 1.45)
+	draw_circle(point, 19.0*k, Signage.WHITE, true, -1, true)
+	draw_circle(point, 16.0*k, tint, true, -1, true)
+	Signage.glyph(self, symbol, point, 25.0*k, Color.WHITE)
 
 
 ## 预览使用与落线相同的里程。进出水面用短横杠，山体两端用相向的洞门。
-func _mark_work(geometry: LineGeometry, span: Vector2, col: Color, tunnel: bool) -> void:
+func _mark_work(geometry: LineGeometry, span: Vector2, col: Color, tunnel: bool, gap := -1.0) -> void:
 	for distance in [span.x, span.y]:
 		var at := geometry.sample(distance)
 		var side := at.y * 10.0
@@ -1749,6 +1853,8 @@ func _mark_work(geometry: LineGeometry, span: Vector2, col: Color, tunnel: bool)
 		var marker := PackedVector2Array([at.origin - side, at.origin + lip, at.origin + side])
 		draw_polyline(marker, Color("#FCF9F1"), 6.0, true)
 		draw_polyline(marker, col, 3.0, true)
+	if span.y - span.x >= 53 and (gap<0.0 or absf((span.x+span.y)*0.5-gap)>60.0):
+		_work_sign(geometry.sample((span.x+span.y)*0.5).origin, "hill" if tunnel else "bridge", col)
 
 
 func _draw_draft_preview() -> void:

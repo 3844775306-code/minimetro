@@ -144,14 +144,23 @@ func city_score(id: String) -> int:
 	return counters.get("city", 0)
 
 
-func city_status(id: String) -> String:
-	var goal := next_target(id, city_score(id))
+## 进度页给出下一颗星还需的实际送达人数。每名乘客只能补一个目的地的缺口。
+## 判星仍使用 city_score 的最小值，避免客流大的方向抵扣其他方向的任务。
+func city_progress(id: String) -> Dictionary:
+	var score := city_score(id)
+	var goal := next_target(id, score)
+	var parts := [[Loc.t("本局进度", "This run"), score]]
 	if id == "wuhan":
-		return Loc.t("汉口 %d  ·  汉阳 %d  ·  武昌 %d", "Hankou %d  ·  Hanyang %d  ·  Wuchang %d") % [
-			counters.get("0", 0), counters.get("1", 0), counters.get("2", 0)]
-	if id == "beijing":
-		return Loc.t("进城 %d  ·  出城 %d", "In %d  ·  Out %d") % [counters.get("1", 0), counters.get("0", 0)]
-	return "%d / %d" % [city_score(id), goal]
+		parts = [[Loc.t("汉口", "Hankou"), counters.get("0", 0)],
+			[Loc.t("汉阳", "Hanyang"), counters.get("1", 0)],
+			[Loc.t("武昌", "Wuchang"), counters.get("2", 0)]]
+	elif id == "beijing":
+		parts = [[Loc.t("进城", "In"), counters.get("1", 0)],
+			[Loc.t("出城", "Out"), counters.get("0", 0)]]
+	var remaining := 0
+	for part in parts:
+		remaining += maxi(0, goal - int(part[1]))
+	return {"parts": parts, "remaining": remaining, "goal": goal}
 
 
 func measure(sim) -> Dictionary:

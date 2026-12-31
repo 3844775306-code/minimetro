@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.db*
+*.whl
+account.key
+mail.json
+supabase/.temp/
+supabase/.branches/

@@ -15,7 +15,7 @@ config/name_localized={
 "zh": "织轨 Railweft"
 }
 config/description="织轨 · 穿山越江，送每个人回家"
-config/version="1.0.0"
+config/version="1.1.0"
 config/use_custom_user_dir.windows=true
 config/custom_user_dir_name.windows="Godot/app_userdata/MiniMetro"
 boot_splash/bg_color=Color(0.043, 0.176, 0.227, 1)
@@ -32,6 +32,7 @@ Game="*res://autoload/game.gd"
 Audio="*res://autoload/audio.gd"
 Save="*res://autoload/save.gd"
 Cloud="*res://cloud/cloud_service.gd"
+RailAccount="*res://cloud/rail_account.gd"
 
 [display]
 

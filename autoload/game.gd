@@ -27,7 +27,8 @@ var pending_city: String = ""
 var pending_seed := 0
 var resume_data := {}
 var menu_page := ""
-var puzzle_page := 0
+var puzzle_index := 0
+var puzzle_target := 0
 ## 内置解谜结算时可选择复用轨道。仅在两次场景加载之间暂存，不写入档案。
 var pending_puzzle_routes := {}
 const Workshop = preload("res://data/workshop.gd")
@@ -41,6 +42,27 @@ var design_slot := 1
 var menu_notice := ""
 var menu_choice := RunConfig.classic()
 var launch_parsed := false
+var _closing := false
+
+
+func _ready() -> void:
+	if DisplayServer.get_name() != "headless" and OS.get_name() in ["Windows","Linux","macOS"]:
+		get_tree().auto_accept_quit = false
+		get_tree().root.close_requested.connect(_request_close)
+
+
+func _request_close() -> void:
+	if _closing:
+		return
+	_closing = true
+	# 让当前场景先同步处理关闭通知并保存对局。
+	_close_desktop.call_deferred()
+
+
+func _close_desktop() -> void:
+	paused = true
+	await get_node("/root/Audio").finish()
+	get_tree().quit()
 
 
 func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
@@ -70,13 +92,7 @@ func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
 	city_id = pending_city if pending_city != "" else CityMaps.default_city_id()
 	pending_city = ""
 	if config.is_daily():
-		# 每日挑战随机抽一张官方地图，不跟随菜单里选的城市
-		var official: Array[CityMap] = []
-		for candidate in CityMaps.all():
-			if not candidate.is_custom:
-				official.append(candidate)
-		if not official.is_empty():
-			city_id = official[GameMode.daily_city_index(daily_date, official.size())].id
+		city_id = CityMaps.daily_city(daily_date).id
 	if config.is_workshop():
 		if design.is_empty() or design.puzzle != config.is_puzzle():
 			design = Workshop.create(city_id, config.is_puzzle())

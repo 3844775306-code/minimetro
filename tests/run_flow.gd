@@ -18,6 +18,13 @@ func _run() -> void:
 		print("Flow checks require an offline headless session.")
 		quit(2)
 		return
+	# 无窗口默认窗口实际只有 64×64。显式指定窗口，才能覆盖不同纵横比的布局和输入。
+	var options := OS.get_cmdline_user_args()
+	if "--flow-desktop" in options:
+		root.size = Vector2i(1280, 720)
+	elif "--flow-portrait" in options:
+		root.size = Vector2i(390, 844)
+	print("FLOW WINDOW ", root.size, "   CANVAS ", root.get_visible_rect().size)
 	game = root.get_node("Game")
 	save = root.get_node("Save")
 	prefix = "user://flow_%d_%d_" % [OS.get_process_id(), Time.get_ticks_usec()]
@@ -29,20 +36,35 @@ func _run() -> void:
 	game.intro_played = true
 	change_scene_to_file("res://main.tscn")
 	await _frames()
+	await _exercise()
+	await _finish()
+
+
+func _exercise() -> void:
 	h.section("flow/menu")
 	h.check(hud.mode_menu and not hud.name_edit_open, "新用户可直接进入首页")
 	if hud.departures.hits.is_empty():
 		h.check(false, "首页存在可点击的区域")
-		_finish()
 		return
+	await _key(KEY_TAB)
+	h.eq(hud.departures.focus_key, "tutorial", "空存档时车票先带新玩家学画第一条线")
+	await _key(KEY_TAB)
+	h.eq(hud.departures.focus_key, "new", "Tab 焦点移到新局")
+	await _key(KEY_ENTER)
+	h.check(hud.mode_menu and hud.departures.page == "setup", "按回车打开规则页")
+	await _menu("back")
+	await _pad_navigation()
 	await _map_editor_touch()
 	await _preferences()
 	await _key(KEY_A)
 	h.check(hud.departures.page == "honors" and not hud.departures.city_goals, "按 A 打开三星成就手册")
-	await _menu("challenges")
+	await _medal_book()
+	await _menu("badge/beijing")
 	await _menu("challenge_beijing")
 	h.eq(hud.menu_cities[hud.city_index].id, "beijing", "挑战卡可以选中城市")
-	var launch: Rect2 = hud.departures.hits.start
+	h.eq(hud.departures.page, "setup", "城市挑战进入规则设置")
+	await _menu("back")
+	var launch: Rect2 = hud.departures.hits.new
 	var story: Rect2 = hud.departures.hits.campaign
 	h.check(story.size.y >= launch.size.y and not launch.intersects(story), "首页并列提供独立战役入口")
 	await _key(KEY_C)
@@ -62,11 +84,12 @@ func _run() -> void:
 	h.eq(save.get_setting("language"), "en", "切换英文")
 	await _dialog("row_0")
 	h.check(not hud.settings_menu and not main.editor.is_processing_unhandled_input(), "返回首页不会启用背后的编辑器")
-	await _menu("tutorial")
-	h.check(game.is_tutorial() and hud.tutorial_active, "进入可选教程")
+	await _key(KEY_ENTER)
+	h.check(game.is_tutorial() and hud.tutorial_active, "没有存档或焦点时，回车跟随车票进入教程")
 	await _click(hud._tutorial_skip_rect.get_center())
 	h.check(hud.mode_menu and not game.is_tutorial(), "跳过后返回首页")
 	await _tutorial()
+	await _menu("new")
 	await _menu("cities")
 	await _menu("city_7")
 	h.eq(hud.menu_cities[hud.city_index].id, "chongqing", "选重庆")
@@ -82,7 +105,6 @@ func _run() -> void:
 	await _menu("start")
 	if not game.is_development():
 		h.check(false, "启动发展模式")
-		_finish()
 		return
 	await _development()
 	await _terrain()
@@ -93,7 +115,54 @@ func _run() -> void:
 	await _campaign()
 	await _daily()
 	await _invalid_map()
-	_finish()
+
+
+func _medal_book() -> void:
+	const Goals := preload("res://sim/milestones.gd")
+	var menu = hud.departures
+	var initial: Dictionary = save.get_setting("honors", {}).duplicate(true)
+	for page in 2:
+		if page == 1:
+			await _menu("challenges")
+		var keys := Goals.GOALS.keys() if page == 0 else Goals.CITIES.keys()
+		for id in keys:
+			await _menu("badge/" + id)
+			h.eq(menu._selected[page], id, "点选徽章 " + id)
+			if page == 1:
+				h.check(menu.hits.has("challenge_" + id), "城市挑战直达本城 " + id)
+		await _key(KEY_RIGHT)
+		h.eq(menu._selected[page], keys.front(), "方向键循环浏览")
+	h.eq(save.get_setting("honors", {}), initial, "查看徽章不改动星级和进度")
+
+
+func _pad(id: JoyButton) -> void:
+	for down in [true,false]:
+		var joy := InputEventJoypadButton.new()
+		joy.button_index = id
+		joy.pressed = down
+		root.push_input(joy,true)
+	await _frames()
+
+
+func _pad_navigation() -> void:
+	h.section("flow/gamepad")
+	hud.departures.focus_key = ""
+	await _pad(JOY_BUTTON_DPAD_DOWN)
+	h.check(hud.navigation.gamepad and hud.departures.focus_key=="tutorial","手柄聚焦第一项")
+	await _pad(JOY_BUTTON_RIGHT_SHOULDER)
+	h.eq(hud.departures.focus_key,"new","肩键逐个浏览")
+	await _pad(JOY_BUTTON_A)
+	h.eq(hud.departures.page,"setup","A 打开当前入口")
+	await _pad(JOY_BUTTON_DPAD_RIGHT)
+	h.check(hud.departures.hits.has(hud.departures.focus_key),"方向键不会选中消失的控件")
+	await _pad(JOY_BUTTON_B)
+	h.check(hud.mode_menu and hud.departures.page=="","B 退回大厅")
+	await _menu("settings")
+	h.check(not hud.navigation.gamepad,"使用指针后隐藏手柄提示")
+	await _pad(JOY_BUTTON_DPAD_DOWN)
+	h.eq(hud.dialogs.focus_key,"row_0","弹窗接管焦点")
+	await _pad(JOY_BUTTON_B)
+	h.check(not hud.settings_menu and hud.mode_menu,"手柄只关闭最上层")
 
 
 func _map_editor_touch() -> void:
@@ -128,20 +197,64 @@ func _map_editor_touch() -> void:
 	_finger(0,center,true)
 	_finger(0,center,false)
 	h.eq(page.mountains.size(), 1, "一次触摸只绘制一座山")
+	var undo_key := InputEventKey.new()
+	undo_key.pressed = true
+	undo_key.keycode = KEY_Z
+	root.push_input(undo_key,true)
+	h.check(page.mountains.is_empty(),"地图可按 Z 撤销")
+	undo_key.keycode = KEY_Y
+	root.push_input(undo_key,true)
+	h.eq(page.mountains.size(),1,"地图可按 Y 重做")
+	var old: Array = page._state()
+	page._run_action("import")
+	page.field.text = "broken"
+	page._run_action("confirm")
+	h.check(page._state()==old and page.error!="","损坏地图不改变当前笔画")
+	page.field.text = CustomMapStore.share_code(page._map_data())
+	page._run_action("confirm")
+	h.check(page._state()==old and page.dialog=="preview","地图导入先预览")
+	page._run_action("confirm")
+	page._run_action("undo")
+	h.check(page._state()==old,"撤销导入恢复草稿")
+	_test_copy_store(page._map_data())
 	var esc := InputEventKey.new()
 	esc.pressed = true
 	esc.keycode = KEY_ESCAPE
 	root.push_input(esc, true)
-	h.check(current_scene == page and page._leave_until > 0, "地图有未保存修改时先询问")
+	h.check(current_scene == page and page.dialog=="leave", "地图有未保存修改时先询问")
 	if current_scene == page:
 		page._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+		h.check(current_scene==page and page.dialog=="" and page._state()==old,"系统返回关闭对话框，未放弃画布")
+		page._run_action("back")
+		page._run_action("confirm")
 	for i in 5:
 		await process_frame
 	if current_scene == page:
-		h.check(false, "连续返回才退出编辑器")
+		h.check(false, "确认放弃后退出编辑器")
 		change_scene_to_file("res://main.tscn")
 	await _frames()
 	h.check(hud.mode_menu and not Input.emulate_mouse_from_touch, "返回主菜单且手势恢复正常")
+
+
+func _test_copy_store(data: Dictionary) -> void:
+	var path := prefix+"import_test.json"
+	h.check(CustomMapStore.save_map(data,path),"写入测试地图")
+	h.check(CustomMapStore.import_copy(data,path),"同编号导入另存为副本")
+	var items := CustomMapStore.load_maps(path)
+	if items.size()!=2:
+		h.check(false,"地图副本不挤占原图")
+		return
+	h.check(items[0].id==data.id and items[0].id!=items[1].id,"同编号地图保留原图")
+	for i in range(2,CustomMapStore.MAX_MAPS):
+		var entry := data.duplicate(true)
+		entry.id = "test_%d" % i
+		items.append(entry)
+	h.check(CustomMapStore.save_maps(items,path),"达到地图容量上限")
+	var raw := FileAccess.get_file_as_string(path)
+	h.check(not CustomMapStore.import_copy(data,path) and raw==FileAccess.get_file_as_string(path),"容量不足时不删除旧地图")
+	for suffix in ["",".bak",".tmp"]:
+		if FileAccess.file_exists(path+suffix):
+			DirAccess.remove_absolute(path+suffix)
 
 
 func _check_city_previews() -> void:
@@ -225,11 +338,25 @@ func _profile_recovery() -> void:
 	save.recovered = false
 
 
+func _leave_shortcut(restart := false) -> void:
+	await _key(KEY_R if restart else KEY_M)
+	if hud.leave_prompt:
+		h.check(game.paused and hud.dialogs.focus_key == "stay", "离开快捷键默认选中安全项")
+		await _dialog("leave")
+
+
 func _preferences() -> void:
 	h.section("flow/guide")
 	await _menu("guide")
 	var guide = hud.handbook
 	h.check(guide.active and guide.page == 0, "首页打开乘车指南")
+	_mouse(guide._preview_start, true)
+	_move(guide._preview_end)
+	_mouse(guide._preview_end, false)
+	await _frames()
+	h.check(guide.alternate and main.network.lines.is_empty(), "图解可拖线并且不改游戏")
+	await _target(guide.hits, "try")
+	h.check(not guide.alternate, "示例可重复练习")
 	await _target(guide.hits, "credits")
 	var notices = guide.notices
 	h.check(notices.active and notices._sections[1].contains("Godot Engine"), "设备本地引擎许可")
@@ -258,31 +385,44 @@ func _preferences() -> void:
 	await _key(KEY_ESCAPE)
 	h.check(not guide.active and hud.mode_menu, "退出指南")
 	await _menu("settings")
-	await _dialog("page")
-	h.check(hud.preferences and hud.settings_row_count() == 7, "偏好设置第二页")
+	h.eq(hud.settings_section, 0, "默认打开显示页")
 	var font_size: int = hud._scaled_size(48)
-	await _dialog("more_1")
+	await _dialog("more_font")
 	h.check(hud._scaled_size(48) > font_size, "字号立即生效")
-	await _dialog("less_1")
-	await _dialog("row_2")
+	await _dialog("less_font")
+	await _dialog("motion")
+	h.check(hud.reduce_motion and save.get_setting("reduce_motion"), "减少动态效果即时生效")
+	await _dialog("motion")
+	h.check(not hud.reduce_motion, "可恢复动效")
+	await _key(KEY_TAB)
+	h.eq(hud.settings_section, 1, "Tab 转到声音")
+	var music: float = save.get_setting("music_volume")
+	await _dialog("less_sfx")
+	h.near(save.get_setting("sfx_volume"), 0.9, 0.001, "音效可单独调节")
+	h.near(root.get_node("Audio")._sfx_volume, 0.9, 0.001, "音效音量即时生效")
+	h.eq(save.get_setting("music_volume"), music, "调整音效不影响音乐")
+	await _dialog("more_sfx")
+	await _dialog("section/2")
+	await _dialog("pause")
 	h.check(not save.get_setting("pause_on_blur"), "可关闭失焦暂停")
-	await _dialog("row_2")
-	await _dialog("less_3")
+	await _dialog("pause")
+	await _dialog("section/3")
+	await _dialog("less_save")
 	h.eq(save.get_setting("autosave_interval"), 30, "修改自动保存周期")
-	await _dialog("more_3")
-	await _dialog("row_4")
+	await _dialog("more_save")
+	await _dialog("submit")
 	save.profile.set_setting("has_player_name", true)
 	h.check(not save.shares_scores(), "有署名时也允许只在本机记录")
-	await _dialog("row_4")
+	await _dialog("submit")
 	h.check(save.shares_scores(), "署名后可恢复上传")
 	save.profile.set_setting("has_player_name", false)
 	h.check(not save.shares_scores(), "无署名不提交成绩")
-	await _dialog("row_6")
-	h.check(guide.page == guide.NEWS and guide.active, "偏好可跳转更新说明")
+	await _dialog("news")
+	h.check(guide.page == guide.NEWS and guide.active, "设置可跳转更新说明")
 	await _target(guide.hits, "back")
-	h.check(hud.settings_menu and hud.preferences, "退回原有偏好页")
+	h.check(hud.settings_menu and hud.settings_section == 3, "退回原有存档页")
 	await _key(KEY_TAB)
-	h.check(not hud.preferences, "Tab 返回常规设置")
+	h.eq(hud.settings_section, 0, "Tab 返回显示页")
 	await _dialog("row_0")
 	await _key(KEY_F1)
 	h.check(guide.active, "F1 打开指南")
@@ -359,6 +499,51 @@ func _extend(line: MetroLine, index: int) -> void:
 	await _frames()
 
 
+func _station_tap(st: Station) -> void:
+	var sim: Simulation = main.simulation
+	var net := sim.network
+	var version := net.version
+	var next := net.next_line_id
+	var when := sim.elapsed
+	var rng := sim.rng.state
+	var natural := sim.current_camera_zoom
+	var canvas := root.get_canvas_transform()
+	var screen := canvas * st.pos
+	await _click(screen)
+	h.check(hud.controls.inspected() == st and not hud.controls.hits.has("station_line"), "车站详情区分未通车站")
+	h.check(hud._stock_rects.is_empty(), "选站时隐藏的库存没有命中区")
+	await _control("locate")
+	h.check(main.gestures.manual and hud.controls.hits.has("zoom_reset"), "定位进入可平移的局部视野")
+	h.check(hud.controls.map_area(root.get_visible_rect().size).has_point(root.get_canvas_transform() * st.pos), "定位后车站仍可见")
+	await _control("zoom_reset")
+	h.check(not main.gestures.manual and hud.controls.inspected() == st, "恢复全网不丢选站")
+	await _key(KEY_ESCAPE)
+	h.eq(hud.controls.inspected_id, -1, "Esc 退出车站详情")
+	await _control("light")
+	h.check(not hud.is_night and hud.controls.lighting == 1, "固定日景")
+	await _control("light")
+	h.check(hud.is_night and hud.controls.lighting == 2, "固定夜景")
+	await _control("light")
+	h.eq(hud.is_night, sim.is_night(), "跟随模拟时钟")
+	await _control("leave")
+	h.check(hud.leave_prompt and hud.leave_saves and hud.dialogs.hits.size() == 2, "离开对话框说明读写范围")
+	await _key(KEY_ENTER)
+	h.check(game.paused and not hud.settings_menu, "默认确认留在当前局")
+	await _control("leave")
+	var prior_path := NetworkCheckpoint.slot_prefix
+	var prior_slot := NetworkCheckpoint.load_slot("auto")
+	NetworkCheckpoint.slot_prefix = prior_path + "missing_directory/"
+	await _dialog("leave")
+	NetworkCheckpoint.slot_prefix = prior_path
+	h.check(hud.settings_menu and hud.leave_prompt and hud.toast_left > 0 and main.simulation == sim, "主动离开写入失败时保留本局并提示重试")
+	h.eq(NetworkCheckpoint.load_slot("auto"), prior_slot, "存档写入失败不覆盖旧进度")
+	await _key(KEY_ESCAPE)
+	h.check(not hud.settings_menu and game.paused, "取消离开恢复先前的暂停状态")
+	h.check(sim.elapsed == when and sim.rng.state == rng, "查看站点、光照不影响模拟")
+	h.near(sim.current_camera_zoom, natural, 0.001, "局部定位不修改自动扩张倍率")
+	h.check(net.version == version and net.next_line_id == next and net.lines.is_empty(), "单击未接入站点不写入草稿或消耗线号")
+
+
 func _development() -> void:
 	h.section("flow/development")
 	h.check(game.is_endless() and game.is_manager() and game.city_id == "chongqing", "三项选择都生效")
@@ -370,6 +555,16 @@ func _development() -> void:
 	var st := net.stations
 	var route := [0, 1, 2]
 	h.eq(hud.controls.tips.key, "first", "空网提示第一条线")
+	hud.show_toast("线路施工")
+	hud.controls.queue_honor("城市动脉", 3)
+	await _frames()
+	h.eq(hud.controls._honor_age, 0.0, "施工提示期间暂缓展示成就")
+	hud.toast_left = 0
+	await _frames()
+	h.check(hud.controls._honor_age > 0.0, "提示消失后展示星级")
+	hud.controls._advance_honors(hud.controls.AWARD_TIME)
+	h.check(hud.controls._honors.is_empty(), "一次成就只展示一次")
+	await _station_tap(st[0])
 	await _drag(route)
 	h.eq(net.lines.size(), 1, "拖拽新建一条线路")
 	h.eq(hud.controls.tips.key, "passengers", "暂停中完成布线后提示同步更新")
@@ -377,13 +572,18 @@ func _development() -> void:
 	await _frames()
 	h.eq(hud.controls.tips.remaining, remaining, "暂停布线不会消耗提示阅读时间")
 	if net.lines.is_empty():
-		await _key(KEY_M)
+		await _leave_shortcut()
 		return
 	h.eq(net.lines[0].stops.size(), 3, "途经三个站点")
 	await _control("reports")
 	await _report("goals")
 	h.eq(hud.reports.tab, 4, "局内查看挑战")
 	await _report("close")
+	await _key(KEY_I)
+	await _key(KEY_5)
+	h.check(hud.reports.active and hud.reports.tab == 4, "按成就手册提示用 I、5 打开本局进度")
+	await _key(KEY_ESCAPE)
+	h.check(not hud.reports.active and game.paused, "退出本局进度保留暂停")
 	await _atlas()
 	var sim: Simulation = main.simulation
 	sim.advance(0.2)
@@ -392,7 +592,16 @@ func _development() -> void:
 	h.eq(game.speed, 3.0, "三倍速按钮")
 	await _control("shop")
 	h.check(hud.shop_open, "商店可打开")
-	await _click(hud._shop_item_rects[1].get_center())
+	var funds := sim.coins
+	var card: Rect2 = hud._shop_item_rects[1]
+	await _click(card.position + Vector2(card.size.x*0.5,-card.size.y))
+	h.eq(sim.coins, funds, "阅读商品说明不扣款")
+	sim.reserved_refund = maxi(0, funds-24)
+	await _click(card.get_center())
+	h.eq(sim.coins, funds, "不足时不能动用预留款")
+	sim.reserved_refund = 0
+	await _click(card.get_center())
+	h.check(hud.shop_feedback.contains("25") and hud.shop_feedback.contains("31"), "显示扣款和下次价格")
 	var saved_coins := sim.level.start_coins - net.lines[0].capital - 25
 	h.check(net.lines[0].capital > 0, "按里程和地形支付建设费")
 	h.eq(sim.coins, saved_coins, "建线后购买一节车厢")
@@ -437,6 +646,17 @@ func _development() -> void:
 	h.check(hud.reports.failed and sim.coins == saved_coins, "余额不足拒绝升级并在面板提示")
 	await _report("weekly")
 	h.eq(hud.reports.tab, 2, "运营周报")
+	var old_ops := sim.ops.to_dict()
+	await _report("close")
+	sim.ops.week.fleet = 32
+	sim.ops.close_week(100)
+	main._on_accounts_closed(1,0)
+	await _frames()
+	h.check(hud.receipt_rect.has_area(),"周结算可点击")
+	await _click(hud.receipt_rect.get_center())
+	h.check(hud.reports.active and hud.reports.history_index==1 and hud.reports.tab==2,"周结算直达对应账单")
+	sim.ops.restore(old_ops)
+	hud.reports.history_index = 0
 	var time := sim.elapsed
 	await _report("save")
 	var data := NetworkCheckpoint.load_slot("manual")
@@ -446,21 +666,26 @@ func _development() -> void:
 	h.eq(net.lines.size(), 1, "操作面板不穿透")
 	await _key(KEY_ESCAPE)
 	h.check(hud.settings_menu, "Esc 打开设置")
-	await _key(KEY_TAB)
-	await _dialog("less_3")
+	await _dialog("row_11")
+	h.check(hud.leave_prompt and hud.restart_prompt and game.paused, "重开需要确认")
+	await _key(KEY_ESCAPE)
+	h.check(hud.settings_menu and not hud.leave_prompt and net.lines.size() == 1, "撤回误触重开保留本局")
+	await _dialog("section/3")
+	await _dialog("less_save")
 	h.near(main._next_auto_save - sim.elapsed, 30.0, 0.01, "局内重设计时器")
-	await _dialog("more_3")
-	await _dialog("row_5")
+	await _dialog("more_save")
+	await _dialog("open_guide")
 	h.check(game.paused and hud.handbook.active, "局内指南保持暂停")
 	await _target(hud.handbook.hits, "try")
 	await _target(hud.handbook.hits, "go")
 	h.check(hud.settings_menu and game.paused and net.lines.size() == 1 and sim.elapsed == time, "图解不改真实路网和时间")
-	await _key(KEY_ESCAPE)
-	h.check(not hud.preferences and hud.settings_menu, "Esc 从二级偏好退回")
+	await _dialog("section/2")
+	h.check(hud.settings_section == 2 and hud.settings_menu, "从存档转到操作页")
 	await _dialog("row_10")
 	h.check(not sim.city.events.enabled, "设置可关闭城市事件")
 	await _dialog("row_10")
 	h.check(sim.city.events.enabled, "局内恢复事件")
+	await _dialog("section/0")
 	await _dialog("row_7")
 	await _key(KEY_ESCAPE)
 	h.check(not main.level.accessible_colors and game.paused, "颜色切换保持暂停")
@@ -483,9 +708,27 @@ func _development() -> void:
 	h.check(not main.editor.is_busy() and hud.shop_open, "拖拽期间打开商店会收起未提交的草稿")
 	await _key(KEY_B)
 	_mouse(root.get_canvas_transform() * st[6].pos, true)
-	await _key(KEY_M)
+	await _leave_shortcut()
 	h.check(hud.mode_menu and hud.departures.slots.size() == 2, "退出时生成独立自动存档")
+	h.check(hud.departures.hits.has(hud.departures._ticket_key) and hud.departures._ticket_key.begins_with("load_"),
+		"有存档时首张车票可直接续局")
+	var ticket: String = hud.departures._ticket_info
+	await _menu("settings")
+	await _dialog("row_4")
+	h.check(ticket != hud.departures._ticket_info, "续局车票随语言设置更新")
+	await _dialog("row_4")
+	await _dialog("row_0")
+	h.eq(hud.departures._ticket_info, ticket, "再次切换保留原车票和城市")
 	await _menu("resume")
+	for slot in ["auto", "manual"]:
+		var drawing: MetroNetwork = hud.departures._save_maps[slot].network
+		var snapshot: Dictionary = hud.departures.slots[slot]
+		h.eq(drawing.stations.size(), snapshot.stations.size(), "存档图包含所有站 " + slot)
+		h.eq(drawing.lines.size(), snapshot.lines.size(), "存档图包含所有线路 " + slot)
+		h.check(drawing.train_count() == 0 and drawing.total_waiting() == 0, "预览不启动模拟 " + slot)
+		for i in drawing.lines.size():
+			h.eq(drawing.lines[i].detours, snapshot.lines[i].detours, "预览保留绕行")
+			h.eq(drawing.lines[i].geometry.stop_offsets.size(), drawing.lines[i].stops.size(), "预览包含实际站序")
 	await _menu("load_manual")
 	if hud.mode_menu:
 		h.check(false, "能从首页恢复")
@@ -529,10 +772,22 @@ func _development() -> void:
 	h.check(main.network.lines.is_empty(), "重做整线删除")
 	await _key(KEY_SPACE)
 	game.pending_seed = 137
-	await _key(KEY_R)
+	await _leave_shortcut(true)
 	h.check(game.city_id == "chongqing" and game.is_manager(), "重开不丢城市或模式")
 	await _many_lines()
-	await _key(KEY_M)
+	var manual := NetworkCheckpoint.load_slot("manual")
+	await _control("leave")
+	await _dialog("leave")
+	h.check(hud.mode_menu and not NetworkCheckpoint.load_slot("auto").is_empty(), "顶栏保存并离开")
+	h.eq(NetworkCheckpoint.load_slot("manual"), manual, "离开不覆盖手动存档")
+	var current := NetworkCheckpoint.load_slot("auto")
+	h.check(hud.departures.ticket_action() == "load_auto", "车票指向较新的自动存档")
+	await _key(KEY_ENTER)
+	h.check(game.paused and not hud.mode_menu and game.city_id == "chongqing", "大厅回车恢复车票上的运营进度")
+	if not hud.mode_menu:
+		h.eq(main.network.lines.size(), current.lines.size(), "回车续局没有另开新局")
+		h.near(main.simulation.elapsed, current.simulation.elapsed, 0.0001, "回车续局不推进时钟")
+		await _leave_shortcut()
 
 
 func _many_lines() -> void:
@@ -591,6 +846,7 @@ func _many_lines() -> void:
 
 func _old_city() -> void:
 	h.section("flow/old-city")
+	await _menu("new")
 	await _menu("cities")
 	await _menu("city_1")
 	game.pending_seed = 31
@@ -616,11 +872,12 @@ func _old_city() -> void:
 			h.check(hud.hover_landmark.is_empty(), "平峰不提示保护")
 		else:
 			h.check(hud.hover_landmark.contains(row[2]), "保护范围提示解禁时间")
-	await _key(KEY_M)
+	await _leave_shortcut()
 
 
 func _terrain() -> void:
 	h.section("flow/terrain")
+	await _menu("new")
 	await _menu("cities")
 	await _menu("city_9")
 	game.pending_seed = 37
@@ -636,8 +893,27 @@ func _terrain() -> void:
 	await _click(root.get_canvas_transform() * reserve)
 	h.check(hud.toast_text.contains(sim.level.restriction_text(0)), "点禁建区显示当地原因")
 	h.eq(net.lines.size(), 0, "查看保护区不会生成线路")
-	await _drag([2, 28])
+	var canvas := root.get_canvas_transform()
+	var snapped: Array[int] = []
+	main.editor.station_snapped.connect(func(station: Station): snapped.append(station.id))
+	_mouse(canvas * net.stations[2].pos, true)
+	_move(canvas * net.stations[28].pos)
+	_move(canvas * net.stations[28].pos+Vector2.ONE)
+	await _frames()
+	h.eq(snapped,[28],"接入同站后轻微移动不重复播放吸附")
+	h.eq(main.editor.works_quote.get("cost"), Vector2i.ONE, "预览全线一桥一隧道")
+	h.eq(main.editor.works_quote.get("delta"), Vector2i.ONE, "新线工程增量")
+	h.check(main.editor.works_quote.get("attached", false), "抵达车站时保留最终报价")
+	_mouse(canvas * net.stations[28].pos, false)
+	await _frames()
+	h.check(main.editor.works_quote.is_empty(), "松手收起施工提示")
 	h.eq(net.used_works(), Vector2i.ONE, "跨长江穿蛇山同时占一桥一隧道")
+	var survey := net.line_survey(net.lines[0])
+	for kind in 2:
+		var budget := Vector2i.DOWN if kind==0 else Vector2i.RIGHT
+		var gap: float = main.editor._gap_offset(survey,[0],budget,net.stations[28].pos)
+		var span: Vector2 = survey.water[0] if kind==0 else survey.tunnels[0]
+		h.check(gap>=span.x and gap<=span.y, "断口对应缺少的工程 %d" % kind)
 	h.check(hud.controls.bridges == 1 and hud.controls.tunnels == 1, "库存显示两种工程")
 	h.eq(main.bridge_layer.markings.marks.size(), 2, "长江两岸显示桥台")
 	h.eq(main.bridge_layer.markings.portals.size(), 2, "蛇山两侧显示洞门")
@@ -651,6 +927,15 @@ func _terrain() -> void:
 	sim.level.start_tunnels = 0
 	# 无窗口的方形视口和宽屏视口生成的站位不同。
 	var reserve_pair := [5,30] if net.segment_survey(net.stations[5].pos, net.stations[30].pos).blocked_index >= 0 else [12,14]
+	var direct := net.segment_survey(net.stations[reserve_pair[0]].pos, net.stations[reserve_pair[1]].pos)
+	if direct.blocked_index>=0:
+		var gap: float = main.editor._gap_offset(direct,[0],Vector2i.ONE,net.stations[reserve_pair[1]].pos)
+		var p := direct.path.sample(gap).origin
+		var area := net.level.restricted_zones[direct.blocked_index]
+		var distance := INF
+		for i in area.size():
+			distance = minf(distance,p.distance_to(Geometry2D.get_closest_point_to_segment(p,area[i-1],area[i])))
+		h.check(distance<1.5,"禁建区断口位于边界")
 	for pair in [reserve_pair, [24,25], [20,28]]:
 		var previous := net.lines.size()
 		await _drag(pair)
@@ -664,9 +949,18 @@ func _terrain() -> void:
 	h.eq(hud.controls.bridges, 1, "HUD 全程只扣一座桥")
 	h.eq(main.bridge_layer.markings.marks.size(), 2, "绕行段不误画桥台")
 	h.eq(main.bridge_layer.markings.portals.size(), 0, "绕行段没有虚假隧道")
-	await _drag([2,28])
+	snapped.clear()
+	canvas = root.get_canvas_transform()
+	_mouse(canvas * net.stations[2].pos, true)
+	_move(canvas * net.stations[28].pos)
+	await _frames()
+	h.check(main.editor.works_blocked and not main.editor.works_hint.is_empty(), "拖线时显示阻断原因")
+	h.check(main.editor.works_quote.is_empty(), "无解时不残留旧报价")
+	_mouse(canvas * net.stations[28].pos, false)
+	await _frames()
 	h.check(hud.toast_text.contains(Loc.t("无法建造", "Cannot build")), "长江两岸无桥可用时显示无法建造")
 	h.eq(net.lines.size(), 3, "失败的草稿已撤回")
+	h.check(snapped.is_empty(),"无解的草稿不触发吸附反馈")
 	for i in 3:
 		await _key(KEY_Z, true)
 	h.eq(net.lines.size(), 0, "每次撤销对应一条成功线路")
@@ -681,7 +975,7 @@ func _terrain() -> void:
 	h.eq(net.available_works(), Vector2i(6, 5), "购买桥隧增加各自库存")
 	await _key(KEY_B)
 	await _dispatch_room()
-	await _key(KEY_M)
+	await _leave_shortcut()
 
 
 func _room(key: String) -> void:
@@ -700,6 +994,52 @@ func _check_room_badges() -> void:
 		for footprint in blocked:
 			h.check(not footprint.intersects(badge), "调度站号避开其他站号、车站和列车")
 		blocked.append(badge.grow(4))
+
+
+func _locate_dispatch(stop: Station, line: MetroLine) -> void:
+	var sim: Simulation = main.simulation
+	var before := sim.elapsed
+	var version := sim.network.version
+	var next := sim.network.next_line_id
+	h.eq(hud.controls.alert_id, stop.id, "候车人数来自实时站台")
+	if "--flow-portrait" in OS.get_cmdline_user_args():
+		await _control("locate/%d" % stop.id)
+		h.check(main.gestures.manual and hud.controls.inspected_id == stop.id, "竖屏候车快捷入口")
+		h.check(not hud.controls.hits.has("locate/%d" % stop.id), "放大后收起竖屏快捷入口")
+		await _control("zoom_reset")
+		await _control("close_station")
+	await _control("inspect/%d" % stop.id)
+	h.eq(hud.controls.inspected(), stop, "候车提醒直达对应车站")
+	await _control("locate")
+	var where: Vector2 = main.camera.position
+	var zoom: Vector2 = main.camera.zoom
+	var initial := root.size
+	for rotated in [Vector2i(844,390),Vector2i(390,844),initial]:
+		root.size = rotated
+		await _frames()
+		h.check(game.paused and main.gestures.manual and hud.controls.inspected()==stop,
+			"旋转后保留车站选择和局部视野")
+		var safe: Rect2 = hud.controls.map_area(root.get_visible_rect().size)
+		h.check(safe.has_point(root.get_canvas_transform()*stop.pos),"转屏后目标车站仍在取景区 %s" % rotated)
+	h.check(main.camera.position==where and main.camera.zoom==zoom,"转回原尺寸时相机中心和倍率保持不变")
+	await _control("room")
+	h.check(hud.room.active and hud.room.source_id == stop.id and hud.room.line == line, "调度室沿用选中站的线路")
+	await _room("close")
+	h.check(game.paused and sim.elapsed == before and hud.controls.inspected() == stop, "退出调度保持原站和时间")
+	h.check(main.camera.position == where and main.camera.zoom == zoom, "关闭调度仍停留在局部")
+	await _control("station_line")
+	h.eq(main.editor.focus_id, line.id, "从车站聚焦线路")
+	h.check(hud.controls.hits.has("zoom_reset") and hud.controls.hits.has("unfocus"), "定位和聚焦可单独取消")
+	await _control("unfocus")
+	await _control("zoom_reset")
+	h.check(not main.gestures.manual and main.editor.focus_id < 0, "按钮优先于视野边缘的站点")
+	var pixel := root.get_canvas_transform() * stop.pos
+	_finger(1, pixel, true)
+	_finger(1, pixel, false)
+	await _frames()
+	h.eq(hud.controls.inspected(), stop, "手指轻点已连接站")
+	await _control("close_station")
+	h.check(sim.network.version == version and sim.network.next_line_id == next, "选站不重排线路或创建新草稿")
 
 
 func _dispatch_room() -> void:
@@ -732,6 +1072,7 @@ func _dispatch_room() -> void:
 	stops[28].waiting.append(p)
 	sim.ops.generated += 1
 	await _frames()
+	await _locate_dispatch(stops[28], line)
 	var passenger_pos := root.get_canvas_transform() * (stops[28].pos + PassengerLayer._slot_offset(0))
 	var version := net.version
 	await _click(passenger_pos)
@@ -762,6 +1103,15 @@ func _dispatch_room() -> void:
 	await _room("stop0+")
 	await _room("gap+")
 	await _room("out")
+	var planned: Dictionary = room.changes().duplicate(true)
+	await _room("reset")
+	h.check(room.changes().is_empty(), "重置清空排班草稿")
+	await _room("undo")
+	h.eq(room.changes(), planned, "重置可撤销，恢复所有线路与交路")
+	await _key(KEY_Y, true)
+	h.check(room.changes().is_empty(), "重做调度草稿")
+	await _key(KEY_Z, true)
+	h.check(room.changes() == planned and room.train_id == line.trains[1].id, "撤销后能继续编辑同一列车")
 	h.eq(line.trains[1].section, Train.FULL, "编辑 B 不写原车")
 	await _room("tab3")
 	var rows: Array = room._comparisons(room.changes())
@@ -782,22 +1132,99 @@ func _dispatch_room() -> void:
 		room.trial.advance(1600, 0)
 		await _frames()
 		h.check(room.trial.ended and room.trial.results.size() == 2, "显示两份运营对照")
+		var trial = room.trial
+		await _room("duration1")
+		h.check(room.trial != null and room.trial != trial and room.trial.target_ticks == 72 * 60, "更改时长后自动重新试运营")
+		if room.trial != null:
+			room.trial.advance(4600, 0)
+			await _frames()
+			h.check(room.trial.ended and room.trial.results.size() == 2, "72 秒运营对照")
 	h.check(sim.rng.state == rng and sim.elapsed == now and sim.coins == cash, "隔离原局时间、随机数和金币")
 	await _room("apply")
+	h.check(room.confirming and room.hits.size() == 2 and line.headway == 0, "确认排班前不提交，遮住的控件不可点击")
+	await _key(KEY_ESCAPE)
+	h.check(not room.confirming and room.active and room.trial != null, "取消确认保留调度草稿和试跑结果")
+	await _key(KEY_ESCAPE)
+	h.check(room.discarding and room.hits.size()==2, "退出只显示放弃或保留排班")
+	await _key(KEY_ENTER)
+	h.check(room.active and not room.discarding and room.trial != null and room.changes() == planned, "默认继续编辑，试跑结果仍在")
+	await _room("why")
+	h.check(room.explaining, "试运营口径说明")
+	await _room("dismiss")
+	await _room("apply")
+	await _room("confirm")
+	h.check(not room.active and game.paused, "确认返回原暂停路网")
+	h.check(sim.rng.state == rng and sim.elapsed == now and sim.coins == cash, "仅排班写回")
 	h.eq(line.trains[1].section, Vector2i(28,4), "排班明确确认后生效")
 	h.check(line.headway == 1 and line.tide == 1 and line.peak_enabled, "间隔与潮汐生效")
-	await _room("close")
 	await _key(KEY_D)
 	h.check(room.active, "调度室快捷键")
 	await _room("gap+")
 	await _key(KEY_ESCAPE)
-	h.check(game.paused and line.headway == 1 and main.editor.is_processing_unhandled_input(), "退出放弃草稿并恢复原暂停状态")
+	h.check(room.discarding and line.headway == 1, "未确认时不能丢弃编辑")
+	await _key(KEY_ESCAPE)
+	h.check(room.active and room.spec.headway == 2, "再次返回保留改动")
+	await _room("undo")
+	h.check(room.changes().is_empty(), "撤销排班不影响原局")
+	await _room("redo")
+	await _room("close")
+	await _room("discard")
+	h.check(not room.active and game.paused and line.headway == 1 and main.editor.is_processing_unhandled_input(), "明确放弃草稿并恢复原暂停状态")
 	sim.auto_spawn = false
 	for i in 7200:
 		if hud.controls.watch.rider == null:
 			break
 		sim.tick(Simulation.STEP)
 	h.check(hud.controls.watch.rider == null and sim.delivered == 1, "送达后自动结束追踪")
+
+
+func _browse_puzzles() -> void:
+	for i in DispatchPuzzles.IDS.size():
+		await _menu("level/%d" % i)
+		var id: String = DispatchPuzzles.IDS[i]
+		var card: DispatchPuzzles = hud.departures._missions[id]
+		h.check(hud.departures.hits.has(id) and hud.departures.wave_index == 0, "切关重置预览并切换开局按钮 " + id)
+		for j in card.waves.size():
+			await _menu("wave/%d" % j)
+			h.eq(hud.departures.wave_index, j, "选择发车批次 " + id)
+		for j in 3:
+			await _menu("star/%d" % j)
+			h.eq(hud.departures.tier, j, "切换个人星级目标 " + id)
+		h.check(card.wave == 0 and card.progress == 0 and hud.mode_menu, "关卡预览不发客或开局 " + id)
+
+
+func _missed_wave() -> void:
+	var sim: Simulation = main.simulation
+	if "--flow-portrait" in OS.get_cmdline_user_args():
+		hud.toast_left = 0
+		await _frames()
+		await _control("group/2")
+		h.check(hud.reports.active and hud.reports.group_index == 2, "竖屏直接打开第三批任务")
+		await _key(KEY_Q)
+		h.check(game.paused and not hud.reports.active and sim.elapsed == 0, "退出时刻表继续规划")
+	var paths: Array = preload("res://tests/test_dispatch.gd").ROUTES.strait
+	for i in paths.size():
+		var route: Array = paths[i].duplicate()
+		if i < 2:
+			route.reverse()
+		await _drag(route)
+	await _control("dispatch")
+	for tick in 7500:
+		sim.tick(Simulation.STEP)
+		if sim.is_over:
+			break
+	await _frames()
+	var m := sim.mission
+	h.check(hud.game_over and m.timed_out and not m.won, "第 11 关超时复盘")
+	h.check(m.progress == 57 and m.spec.goal == 50 and m.commuting == 14 and m.quota == 15, "总量达标、定向客差一人")
+	h.eq(m.arrived, PackedInt32Array([5, 5, 4]), "第三批最后一人未到")
+	h.eq(hud.dialogs.review_wave, 2, "优先打开仍有缺口的批次")
+	await _dialog("review/0")
+	h.eq(hud.dialogs.review_wave, 0, "点击已完成批次查看起讫")
+	await _dialog("review/2")
+	h.eq(hud.dialogs.review_wave, 2, "可回到第三批")
+	await _dialog("retry")
+	h.check(game.paused and main.network.lines.is_empty() and main.simulation.elapsed == 0, "从头再试不带入上局线路")
 
 
 func _puzzles() -> void:
@@ -809,12 +1236,16 @@ func _puzzles() -> void:
 	await _frames()
 	await _menu("toggle_records")
 	h.check(hud.departures.legacy_records, "查看旧版记录")
-	await _key(KEY_TAB)
-	h.check(not hud.departures.legacy_records, "Tab 切回本版")
-	await _menu("puzzles_next")
-	h.check(hud.departures.hits.has("twins") and not hud.departures.hits.has("orbit"), "第二组关卡可点击")
-	await _key(KEY_LEFT)
+	await _key(KEY_L)
+	h.check(not hud.departures.legacy_records, "L 切回本版")
+	await _browse_puzzles()
+	await _menu("level/11")
+	h.check(hud.departures.hits.has("twins") and not hud.departures.hits.has("orbit"), "选中末关后进入按钮指向末关")
+	await _key(KEY_RIGHT)
+	h.eq(hud.departures.puzzle_index, 0, "末关可以回到首关")
+	await _menu("star/0")
 	await _menu("crossing")
+	h.eq(game.puzzle_target, 1, "星级仅作为个人目标，仍可获三星")
 	h.check(game.is_puzzle() and game.paused, "关卡进入规划态")
 	if not game.is_puzzle():
 		return
@@ -823,11 +1254,13 @@ func _puzzles() -> void:
 		var id: String = DispatchPuzzles.IDS[i]
 		h.section("flow/" + id)
 		h.eq(game.config.puzzle_id(), id, "关卡顺序")
+		if id == "strait":
+			await _missed_wave()
 		if id == "orbit":
 			await _drag([0, 1, 2, 3, 4, 5, 6, 7, 0])
 			await _stock("train", main.network.stations[4].pos.lerp(main.network.stations[5].pos, 0.12))
 			h.eq(main.network.lines[0].trains.back().dir, -1, "反向配车")
-			await _key(KEY_R)
+			await _leave_shortcut(true)
 			h.check(game.is_puzzle() and game.paused and main.simulation.elapsed == 0, "解谜复位")
 		var sim: Simulation = main.simulation
 		var net: MetroNetwork = main.network
@@ -912,6 +1345,7 @@ func _puzzles() -> void:
 			break
 		await _dialog("next")
 	h.check(hud.mode_menu and hud.departures.page == "puzzles", "回到选关页")
+	h.eq(hud.departures.puzzle_index, 11, "复盘返回后仍选中末关")
 	h.eq(save.get_setting("legacy_puzzle_best").orbit, 39.5, "新规则通关不覆盖旧时间")
 	h.check(save.get_setting("puzzle_best").orbit > 80, "新规则重新记录最快时间")
 	h.eq(save.get_setting("honors").get("puzzles"), 12, "内置全通三星")
@@ -940,7 +1374,7 @@ func _retry_tracks() -> void:
 	h.eq(main.network.lines.size(), 0, "可一次撤销沿用方案")
 	await _control("redo")
 	h.eq(main.network.lines.size(), 1, "可以重做")
-	await _key(KEY_R)
+	await _leave_shortcut(true)
 	h.check(main.network.lines.is_empty() and game.pending_puzzle_routes.is_empty(), "R 仍从头再试")
 
 
@@ -996,7 +1430,16 @@ func _blueprint() -> void:
 	h.eq(panel.plan.current().policy, 2, "选择走向")
 	await _target(panel.hits, "loop")
 	h.check(panel.plan.current().loop, "蓝图闭环")
+	await _target(panel.hits, "undo")
+	h.check(not panel.plan.current().loop,"蓝图撤销闭环")
+	await _key(KEY_Y,true)
+	h.check(panel.plan.current().loop,"蓝图重做闭环")
 	await _key(KEY_ESCAPE)
+	h.check(panel.active and panel._discard,"放弃有修改的蓝图需确认")
+	await _key(KEY_ENTER)
+	h.check(panel.active and not panel._discard and panel.plan.current().loop,"默认保留蓝图")
+	await _key(KEY_ESCAPE)
+	await _target(panel.hits, "discard")
 	h.check(net.version == version and net.strategy == -1 and game.paused, "退出不改变真实路网与偏好")
 	await _key(KEY_P)
 	await _click(a)
@@ -1057,6 +1500,7 @@ func _touch_checks() -> void:
 	h.check(main.gestures.manual and main.camera.zoom.x > 1.2, "双指缩放")
 	h.eq(Input.use_accumulated_input, initial_accumulation, "捏合后恢复事件设置")
 	h.eq(main.network.lines.size(), 0, "捏合不会误建线路")
+	h.check(main.editor.hover_station == null, "结束捏合不会悬停在某座车站")
 	h.eq(main.simulation.spawn_world_rect(), area, "查看局部不会改变布站")
 	if hud.controls.hits.has("zoom_reset"):
 		var center: Vector2 = hud.controls.hits.zoom_reset.get_center()
@@ -1095,6 +1539,7 @@ func _touch_checks() -> void:
 	await _frames()
 	h.eq(Input.use_accumulated_input, initial_accumulation, "拖线后恢复事件设置")
 	h.eq(main.network.lines.size(), 1, "单指连续布线只生成一条轨道")
+	h.check(main.editor.hover_station == null and hud.hover_landmark.is_empty(), "抬起手指后收起站点悬浮说明")
 	if main.network.lines.size() == 1:
 		h.eq(main.network.lines[0].stops.size(), 3, "合并移动事件后仍可连接松手位置的末站")
 	if main.network.lines.is_empty():
@@ -1169,6 +1614,16 @@ func _workshop() -> void:
 		await _design("shape_%d" % i)
 		await _click(panel.paper.position + pts[i] * panel.paper.size / Vector2(2400, 1200))
 	h.eq(game.design.stops.size(), 3, "点击地图放置不同站点")
+	var prior: Array = game.design.stops.duplicate(true)
+	var first: Vector2 = panel._pos(prior[0])
+	_finger(0, first, true)
+	_slide(0, first + Vector2(62, 54))
+	h.eq(panel.dragging, 0, "手势拖动命中草稿站点")
+	_finger(0, first + Vector2(62, 54), false, true)
+	h.check(panel.dragging == -1 and game.design.stops == prior, "系统取消手势不移动工坊站点")
+	panel.dragging = 1
+	main._viewport_changed()
+	h.check(panel.dragging==-1 and game.design.stops==prior,"转屏撤销未完成的拖动，保留全部草稿站点")
 	await _design("undo")
 	h.eq(game.design.stops.size(), 2, "撤销布站")
 	await _design("redo")
@@ -1192,7 +1647,7 @@ func _workshop() -> void:
 	h.eq(main.network.stations.size(), 4, "运营中新增车站")
 	await _control("build")
 	await _key(KEY_S, true)
-	await _key(KEY_M)
+	await _leave_shortcut()
 	h.check(hud.mode_menu and hud.departures.page == "workshop", "保存并返回工坊")
 	if hud.departures.studio == null:
 		return
@@ -1204,7 +1659,7 @@ func _workshop() -> void:
 	h.eq(game.design.stops.size(), 3, "设计槽与续局独立")
 	h.check(main.simulation.journal.entries.size() >= 3, "恢复沙盒的建设历史")
 	await _atlas()
-	await _key(KEY_M)
+	await _leave_shortcut()
 	h.eq(game.design.flow, 25, "恢复旧沙盒后仍可继续未保存草稿")
 	await _design("+flow")
 	await _design("puzzle")
@@ -1262,26 +1717,48 @@ func _workshop() -> void:
 	h.check(hud.reports.selected == null and not hud.reports.hits.has("busy"), "空白沙盒无最拥挤站")
 	await _report("routes")
 	await _report("close")
-	await _key(KEY_M)
+	await _leave_shortcut()
 	await _design("back")
 
 
 func _daily() -> void:
 	h.section("flow/daily")
+	await _menu("more")
 	await _menu("daily")
+	var records = hud.records
+	h.check(hud.leaderboard_open and records.hits.has("start") and records.days.size()==7, "每日挑战展示主题、次数和七日成绩")
+	var daily_city: String = records.city.id
+	await _target(records.hits, "start")
 	h.check(hud.name_edit_open, "首次每日挑战提供本地选项")
 	await _dialog("cancel")
 	h.check(not hud.name_edit_open and not save.daily_attempt_used(GameMode.today()), "取消不消耗机会")
 	await _menu("daily")
+	await _target(records.hits,"start")
 	await _dialog("local")
+	h.eq(game.city_id,daily_city,"每日预览和实战城市相同")
 	h.check(game.is_daily() and save.needs_player_name(), "无需署名参加本地挑战")
-	await _key(KEY_M)
+	await _leave_shortcut()
+	await _menu("more")
 	await _menu("daily")
 	h.check(hud.leaderboard_open and not game.is_daily(), "当天第二次进入只显示榜单")
-	h.eq(hud.leaderboard_lines.size(), 7, "离线每日榜显示 7 天本机记录")
-	h.check(hud.leaderboard_lines[0].contains(str(save.daily_best(GameMode.today()))), "不署名也显示本机当日成绩")
+	h.eq(hud.records.days.size(), 7, "离线每日榜显示 7 天本机记录")
+	h.check(hud.records.days[0].score == save.daily_best(GameMode.today()) and not hud.records.hits.has("start"), "不署名也显示本机当日成绩")
 	await _key(KEY_ESCAPE)
 	h.check(hud.mode_menu and not hud.leaderboard_open, "关闭榜单")
+	await _menu("map_rank")
+	await _target(hud.records.hits,"type/7")
+	h.eq(hud.records.selected,7,"查看第八种城市场景")
+	main._on_cloud_updated()
+	h.eq(hud.records.selected,7,"刷新不重置筛选项")
+	await _key(KEY_ESCAPE)
+	await _menu("hall")
+	h.check(hud.map_hall_open, "地图大厅打开")
+	if hud.records.maps.size() > 1:
+		await _target(hud.records.hits,"map/1")
+		h.check(hud.records.hall_index==1 and hud.records.hits.has("import"),"切换预览无需导入")
+	await _key(KEY_ESCAPE)
+	await _menu("back")
+	await _menu("new")
 	await _menu("option_0")
 	await _menu("option_2")
 	await _menu("option_4")
@@ -1315,7 +1792,7 @@ func _daily() -> void:
 
 func _invalid_map() -> void:
 	h.section("flow/invalid-map")
-	await _key(KEY_M)
+	await _leave_shortcut()
 	var previous := NetworkCheckpoint.load_slot("auto")
 	var flooded := CityMap.new()
 	flooded.id = "test_all_water"
@@ -1350,6 +1827,7 @@ func _frames() -> void:
 func _gallery() -> void:
 	h.section("flow/gallery")
 	var draft: Dictionary = game.design.duplicate(true)
+	await _menu("more")
 	await _menu("community")
 	var panel = hud.community
 	h.check(panel.active and panel.rows.size() >= 2, "回放与关卡两种作品")
@@ -1382,6 +1860,8 @@ func _gallery() -> void:
 	await _target(panel.hits,"paste")
 	panel.field.text = code
 	await _target(panel.hits,"submit")
+	h.check(panel.dialog == "preview" and panel.incoming.id == id and panel.verifier == null, "导入前预览内容，无后台写入")
+	await _target(panel.hits, "confirm")
 	for i in 80:
 		if panel.verifier == null:
 			break
@@ -1390,7 +1870,7 @@ func _gallery() -> void:
 	h.check(panel.pick.id == id and panel.pick.favorite and panel.pick.rating == 4, "重新导入复跑，保留收藏和评分")
 	await _target(panel.hits, "open")
 	h.check(game.config.is_workshop() and game.is_puzzle() and game.community_id == id, "开始挑战导入作品")
-	await _key(KEY_M)
+	await _leave_shortcut()
 	panel = hud.community
 	h.check(panel.active and game.design == draft, "退出挑战保留未保存草稿")
 	await _target(panel.hits,"category")
@@ -1406,10 +1886,20 @@ func _gallery() -> void:
 	h.check(not panel.active and hud.mode_menu, "作品库返回主菜单")
 	for row in panel.library.items.duplicate():
 		panel.library.remove(row.id)
+	await _menu("more")
 	await _menu("community")
 	await _target(panel.hits,"examples")
 	h.check(panel.rows.size() == 2 and panel.library.items.is_empty(),"预览两份示例且不改本机作品库")
+	panel.receive("bad-code")
+	await _frames()
+	h.check(panel.dialog=="invalid" and panel.library.items.is_empty() and game.design==draft, "坏码不覆盖草稿与作品")
+	await _key(KEY_ESCAPE)
 	await _target(panel.hits,"open")
+	h.check(panel.dialog=="preview" and panel.library.items.is_empty(), "本机关卡也要预览确认")
+	await _key(KEY_ESCAPE)
+	h.check(panel.incoming.is_empty() and panel.verifier==null and panel.library.items.is_empty(), "取消导入不写数据")
+	await _target(panel.hits,"open")
+	await _target(panel.hits,"confirm")
 	for k in 160:
 		if panel.verifier == null:
 			break
@@ -1419,9 +1909,20 @@ func _gallery() -> void:
 	await _target(panel.hits,"scope/samples")
 	await _target(panel.hits,"pick/1")
 	await _target(panel.hits,"open")
+	h.check(panel.dialog=="preview" and panel.library.items.size()==1, "确认前不写只读回放")
+	await _target(panel.hits, "confirm")
 	h.check(panel.scope == "local" and panel.current.get("kind") == "replay" and panel.current.get("count") == 6, "导入重庆三阶段回放示例")
 	h.eq(game.design,draft,"示例不覆盖原有设计")
-	await _target(panel.hits,"back")
+	await _target(panel.hits,"scope/online")
+	h.check(panel.active and panel.scope=="online" and panel.hits.has("library"), "离线可返回本机")
+	await _target(panel.hits,"library")
+	await _target(panel.hits,"category")
+	await _target(panel.hits,"edit")
+	await _target(panel.hits,"confirm")
+	h.check(not panel.active and game.design != draft, "单独载入示例副本")
+	await _design("undo")
+	h.eq(game.design,draft,"撤销载入还原未保存草稿")
+	await _design("back")
 	for row in panel.library.items.duplicate():
 		panel.library.remove(row.id)
 	for path in [prefix + "gallery.json", prefix + "gallery.json.bak"]:
@@ -1431,9 +1932,21 @@ func _gallery() -> void:
 
 func _campaign() -> void:
 	h.section("flow/campaign")
+	h.check(hud.mode_menu and hud.departures.page == "", "撤销编辑后返回大厅，可直接打开城市战役")
 	await _menu("campaign")
-	await _target(hud.campaign.hits, "city/wuhan")
-	await _target(hud.campaign.hits, "start")
+	var panel = hud.campaign
+	for id in panel.Book.CITIES:
+		await _target(panel.hits, "cities")
+		await _target(panel.hits, "city/" + id)
+		h.check(not panel.choosing and panel.city.id == id, "从城市图鉴打开 " + id)
+		for phase in 3:
+			await _target(panel.hits, "era/%d" % phase)
+			h.check(panel.selected == phase and panel._primary() == "start" and hud.mode_menu, "预览不解锁阶段 " + id)
+	await _target(panel.hits, "cities")
+	await _target(panel.hits, "city/wuhan")
+	await _key(KEY_3)
+	h.eq(panel.selected, 2, "键盘预览 2035 年")
+	await _target(panel.hits, "start")
 	if not game.config.is_campaign():
 		h.check(false, "进入战役")
 		return
@@ -1469,7 +1982,7 @@ func _campaign() -> void:
 	await _target(hud.campaign.hits, "quick")
 	h.check(not hud.campaign.active and sim.network.stations[1].closed and sim.coins <= coins - 8, "加急封站")
 	await _key(KEY_SPACE)
-	await _key(KEY_M)
+	await _leave_shortcut()
 	h.check(hud.mode_menu and hud.campaign.active, "退回战役而非普通运营")
 	await _target(hud.campaign.hits, "continue")
 	sim = main.simulation
@@ -1506,7 +2019,7 @@ func _campaign() -> void:
 	await _target(hud.campaign.hits, "restore")
 	h.check(main.simulation.story.phase == 0 and main.network.lines.is_empty(), "更早的节点可重建")
 	await _target(hud.campaign.hits, "close")
-	await _key(KEY_M)
+	await _leave_shortcut()
 	await _target(hud.campaign.hits, "close")
 	h.check(hud.mode_menu and not hud.campaign.active, "战役可返回首页")
 	h.check(save.profile.best.get("campaign", -1) == -1, "战役不写普通榜")
@@ -1589,4 +2102,5 @@ func _finish() -> void:
 	for failure in h.failures:
 		print("FAIL ", failure)
 	print("FLOW %s (%d checks)" % ["PASSED" if h.failures.is_empty() else "FAILED", h.checks])
+	await root.get_node("Audio").finish()
 	quit(0 if h.failures.is_empty() else 1)

@@ -7,6 +7,11 @@ var active := false
 var page := 0
 var alternate := false
 var demo_tier := 0
+var _preview_start := Vector2.ZERO
+var _preview_end := Vector2.ZERO
+var _preview_radius := 0.0
+var _dragging := false
+var _tip := Vector2.ZERO
 var notices
 
 
@@ -25,6 +30,9 @@ func _select(index: int) -> void:
 	page = posmod(index, NEWS + 1)
 	alternate = false
 	demo_tier = 0
+	_dragging = false
+	_preview_radius = 0
+	focus_key = ""
 	hits.clear()
 	if page == NEWS and Save.get_setting("seen_release", "") != Profile.RELEASE:
 		Save.profile.set_setting("seen_release", Profile.RELEASE)
@@ -36,6 +44,21 @@ func input(event: InputEvent) -> String:
 		notices.input(event)
 		return ""
 	var action := ""
+	if page == 0 and not alternate and _preview_radius > 0:
+		if event is InputEventMouseMotion and _dragging:
+			_tip = event.position
+			return ""
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed and event.position.distance_to(_preview_start) < _preview_radius:
+				_dragging = true
+				_tip = event.position
+				return ""
+			if not event.pressed and _dragging:
+				_dragging = false
+				if event.position.distance_to(_preview_end) < _preview_radius:
+					alternate = true
+					Audio.play("snap")
+				return ""
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		action = hit(event.position)
 	elif event is InputEventKey and event.pressed and not event.echo:
@@ -44,13 +67,16 @@ func input(event: InputEvent) -> String:
 			KEY_LEFT: action = "prev"
 			KEY_RIGHT: action = "next"
 			KEY_SPACE: action = "try"
-			KEY_ENTER, KEY_KP_ENTER: action = "go"
+			KEY_TAB: action = nav_key(event)
+			KEY_ENTER, KEY_KP_ENTER: action = focus_key if hits.has(focus_key) else "go"
 	match action:
 		"back": active = false
 		"credits": notices.open()
 		"prev": _select(page - 1)
 		"next": _select(page + 1)
 		"try":
+			_dragging = false
+			Audio.play("snap")
 			if page == NEWS:
 				demo_tier = (demo_tier + 1) % 3
 				alternate = demo_tier > 0
@@ -78,7 +104,7 @@ func _lesson() -> Array:
 				Loc.t("拖线发车", "Connect two stops"), Loc.t("按住圆站拖向三角站，再松手。库存有列车时，新线会自动发车。", "Drag from the circle to the triangle, then release. A spare train starts on your new route."),
 				Loc.t("看乘客的形状", "Read the symbols"), Loc.t("三角乘客可在任意三角站下车。带蓝点的乘客要到指定站，点一下查看目的地。", "A triangle can get off at any triangle. A blue dot means one specific stop. Tap the rider to inspect it."),
 				Loc.t("把新站接进来", "Extend your line"), Loc.t("从线路端点向外拖，或把两站之间的轨道拖到新站。两条线共用车站就能换乘。", "Drag the end of a route to extend it, or pull a segment onto a stop. Share a stop for transfers."),
-				Loc.t("试着接通两站", "Try connecting the stops"), Loc.t("已送达 2 人  ·  再试一次", "2 delivered  ·  Try again"), Loc.t("进入操作教程", "Play the tutorial")]
+				Loc.t("拖动圆站连线，或点此演示", "Drag from the circle or tap to try"), Loc.t("已送达 2 人  ·  再试一次", "2 delivered  ·  Try again"), Loc.t("进入操作教程", "Play the tutorial")]
 		1:
 			return [Loc.t("有限的桥，该留在哪儿？", "Where do you need a bridge?"),
 				Loc.t("先看地形", "Check terrain"), Loc.t("跨水用桥，穿山用隧道。斜纹区禁止施工，点一下就能看到原因。", "Water needs bridges. Mountains need tunnels. Tap a striped area to learn why construction is blocked."),
@@ -87,7 +113,7 @@ func _lesson() -> Array:
 				Loc.t("把最后一座桥留给别处", "Reserve the last bridge"), Loc.t("绕到河口北边  ·  恢复直达", "Going around  ·  Restore bridge"), Loc.t("去线路工坊练习", "Open Workshop")]
 		2:
 			return [Loc.t("哪一段还需要加车？", "Which stretch needs a train?"),
-				Loc.t("先看候车和去向", "Inspect the queue"), Loc.t("按 H 查看客流，点乘客看换乘行程。发展模式下从运营进入调度室，查看最忙的出行方向。", "Use H for flow. Tap a rider for transfers. In Development, open Dispatch from Reports to see busy journeys."),
+				Loc.t("先看候车和去向", "Inspect the queue"), Loc.t("按 H 查看客流，点站展开队列，点乘客看行程。发展模式下可从车站进入调度室。", "Press H for flow. Tap a stop to see its queue, then a rider for their trip. In Development, open Dispatch from the stop."),
 				Loc.t("让区间车跑在繁忙路段", "Add a short turn"), Loc.t("按 D 进入调度室。把加开的车安排在客流密集的两站之间，保留一班跑完全线的车。", "Press D. Assign an extra train to just the busy section. Keep a through train for the outer stops."),
 				Loc.t("试运营再决定", "Test before applying"), Loc.t("调整发车间隔或潮汐方向，从同一时刻分别试跑两套方案，比较送达、候车和票款。", "Change headways or peak direction. Trial two services from the same moment and compare deliveries, wait and fares."),
 				Loc.t("为中间两站加开区间车", "Add a short turn"), Loc.t("保留全程车  ·  撤下区间车", "Through train kept  ·  Undo"), Loc.t("挑战调度解谜", "Try a puzzle")]
@@ -100,13 +126,13 @@ func _lesson() -> Array:
 		4:
 			return [Loc.t("把你的难题交给朋友", "Challenge a friend"),
 				Loc.t("线路工坊负责创作", "Build in Workshop"), Loc.t("从首页进入线路工坊，选好地形，布置站点，设置库存、时限和目标，再亲自完成挑战。", "Choose terrain and place stops in Workshop. Set stock, the goal and a time limit. Beat your own puzzle first."),
-				Loc.t("创意工坊负责分享", "Share in Community"), Loc.t("通关后选择分享。系统从开局复跑你的建设过程，核对成绩后生成分享码。朋友可以直接导入地图和关卡。", "Share after winning. The game replays your actions and checks your result. A friend can import the code, terrain included."),
+				Loc.t("创意工坊负责分享", "Share in Community"), Loc.t("通关后选择分享。系统从开局复跑你的建设过程，核对成绩后生成分享码。朋友预览后可将作品存入本机。", "Share after winning. The game replays your actions and checks your result. Preview the code before saving a local copy."),
 				Loc.t("也可以只分享建设过程", "Share a build replay"), Loc.t("局内点线路图或按 G，把回放存入创意工坊，再复制分享码。回放可拖动时间轴，不会改动存档。", "Open Map with G and save a replay to Community. Copy its code there. Scrubbing the replay leaves your game untouched."),
 				Loc.t("查看路网建设的下一步", "Next construction step"), Loc.t("多了一条换乘线  ·  倒回", "Transfer added  ·  Rewind"), Loc.t("打开创意工坊", "Open Community")]
-	return [Loc.t("织轨  ·  正式版 ", "Railweft  ·  Release ") + Profile.RELEASE,
-		Loc.t("24 项成就，72 颗星", "24 goals, 72 stars"), Loc.t("首页点成就或按 A。每项有三个目标，例如百人同行要在一局中送达 100、500 和 1000 人。", "Press A on the home screen. Each goal has three tiers. For Full house, deliver 100, 500 and 1,000 riders in one run."),
-		Loc.t("解谜有了时刻表", "New puzzle timetables"), Loc.t("按 P 选关。第 5 关起需接送定向客，局内点任务或按 Q 查看上下车站。旧纪录单独保留。", "Press P for puzzles. From puzzle 5, take every group to its stop. Tap Objectives or press Q to see the stops. Old records are kept separately."),
-		Loc.t("从首页进入城市战役", "Campaigns on the home screen"), Loc.t("选好城市，点常规发车旁的紫色城市战役，或按 C。每座城市有三个年代，下一期会继承线路和列车。", "Choose a city and use the purple City campaign button beside Depart, or press C. Carry your routes and trains through three eras."),
+	return [Loc.t("织轨  ·  版本 ", "Railweft  ·  Version ") + Profile.RELEASE,
+		Loc.t("24 项成就，72 颗星", "24 goals, 72 stars"), Loc.t("在大厅点成就手册或按 A。每项有三个目标，例如百人同行要在一局中送达 100、500 和 1000 人。", "Press A on the home screen. Each goal has three tiers. For Full house, deliver 100, 500 and 1,000 riders in one run."),
+		Loc.t("绑定邮箱，带走纪录", "Keep your records"), Loc.t("在大厅绑定邮箱，点合并进度。换设备登录后再合并一次，保留高分和更快的解谜用时。对局与作品留在本机。", "Link an email in the lobby and merge records. Sign in on your next device and merge again. Keep higher scores and faster times. Runs and creations stay local."),
+		Loc.t("看清每一次变化", "Read the numbers at a glance"), Loc.t("时钟、客流和车站编号使用等宽数字。打开设置里的显示选项，可在三档字号中选择。", "Time, rider counts and stop numbers use aligned digits. Choose one of three text sizes under Settings, then Display."),
 		Loc.t("再送达 400 人", "Deliver 400 more"), Loc.t("再送达 500 人", "Deliver 500 more"), Loc.t("体验城市战役", "Try a campaign")]
 
 
@@ -119,45 +145,49 @@ func draw(size: Vector2) -> void:
 	var tall := narrow()
 	var tabs := _tabs()
 	var content := _lesson()
-	if tall:
-		fit_region(Vector2(1260, 2150))
-	label(Loc.t("乘车指南", "Player guide"), r(95, 35, 563, 107), 52)
-	var end := 1165 if tall else 2305
-	button("credits", r(end - 481, 44, 231, 88), Loc.t("许可", "Licenses"))
-	button("back", r(end - 231, 44, 231, 88), Loc.t("返回", "Back"))
+	rail_layout(Vector2(2400,1320),Vector2(1160,2280))
+	var end := 1114 if tall else 2320
+	var left := 46 if tall else 80
+	nav_back(Loc.t("乘车指南","Player guide"), end+left, "back",Loc.t("返回","Back"))
+	tool_button("credits",r(end-275,8,275,94) if tall else r(end-285,12,285,108),"book",Loc.t("许可","Licenses"),false,32)
+	var step := 360.0 if tall else 375.0
 	for i in tabs.size():
 		var col := i % 3 if tall else i
-		var row := i / 3 if tall else 0
-		button("tab/%d" % i, r(95 + col*(363 if tall else 371), 169 + row*102, 347 if tall else 355, 88),
-			tabs[i], page == i, 28, TEAL)
+		var row := floori(i / 3.0) if tall else 0
+		var tab := r(left + col*step, (141 if tall else 176) + row*119, step-13, 107 if tall else 99)
+		tab_button("tab/%d" % i, tab,tabs[i], page == i, 33)
 		if i == NEWS and Save.get_setting("seen_release", "") != Profile.RELEASE:
-			h.draw_circle(hits["tab/5"].position + Vector2(325, 15), 8.0, RED, true, -1, true)
-	var y := 396 if tall else 312
-	fill(r(95, y, 1070, 672), WHITE, 31, FAINT)
-	label(content[0], r(153, y + 29, 952, 90), 41)
-	_diagram(at(150, y + 129))
+			h.draw_circle(tab.position+Vector2(tab.size.x-23,20),8,RED,true,-1,true)
+	var y := 407 if tall else 332
+	fill(r(left, y, 1068, 705 if tall else 744), WHITE, 27, FAINT)
+	face(content[0], r(left+51, y+22, 959, 110),41)
+	_diagram(at(left+51, y+155))
 	var demo_label: String = content[8 if alternate else 7]
 	if page == NEWS and demo_tier == 2:
 		demo_label = Loc.t("三星达成  ·  重新演示", "All stars  ·  Replay demo")
-	button("try", r(157, y + 530, 944, 95), demo_label, true, 30, TEAL if alternate else INK)
-	var x := 101 if tall else 1253
-	var top := 1110 if tall else 303
-	var gap := 264 if tall else 234
+	tab_button("try",r(left+46,y+(555 if tall else 583),976,119),demo_label,true,34,TEAL if not alternate else INK)
+	var x := 48 if tall else 1255
+	var top := 1165 if tall else 335
+	var gap := 301 if tall else 257
 	for i in 3:
-		var start := top + i * gap
-		var accent: Color = [TEAL, RED, INK][i]
-		h.draw_circle(at(x + 39, start + 41), 32.0, accent, true, -1, true)
-		center(str(i+1), r(x, start + 5, 78, 70), 30, WHITE)
-		label(content[1+i*2], r(x+95, start, 918, 78), 34, accent)
-		body(content[2+i*2], r(x+95, start+82, 943, gap-92), 27)
-	var foot := 1927 if tall else 1040
-	button("prev", r(95, foot, 249, 98), Loc.t("上一页", "Previous"))
-	button("next", r(365, foot, 249, 98), Loc.t("下一页", "Next"))
-	button("go", r(end - 513, foot, 513, 98), content[9] if h.mode_menu else Loc.t("返回设置", "Back to Settings"), true, 30)
-	if tall:
-		finish_region()
-	else:
-		center(Loc.t("左右键翻页     空格试一试     Esc 返回", "Arrows to browse     Space to try     Esc to return"), r(669, foot, 1057, 98), 24, MUTED)
+		var start := top + i*gap
+		var point := at(x+39,start+40)
+		if i < 2:
+			h.draw_line(point,point+Vector2(0,gap),FAINT,5,true)
+		h.draw_circle(point,33,INK,true,-1,true)
+		mid(str(i+1),r(x,start,78,80),33,WHITE)
+		face(content[1+i*2],r(x+104,start-4,948,87),38,TEAL)
+		paragraph(content[2+i*2],r(x+104,start+93,945,gap-115),33 if tall else 30,INK)
+	var foot := 2097 if tall else 1151
+	rule(left,foot-31,end)
+	tool_button("prev",r(left,foot,230,122),"prev",Loc.t("上一页","Previous"),false,30)
+	tool_button("next",r(left+258,foot,230,122),"next",Loc.t("下一页","Next"),false,30)
+	var caption: String = content[9] if h.mode_menu else Loc.t("返回设置","Back to settings") if h.settings_menu else Loc.t("回到地图","Back to map")
+	action_button("go",r(end-543,foot,543,123),caption,false,35)
+	if not tall:
+		mid(Loc.t("左右键翻页     空格试一试     Esc 返回", "Arrows to browse     Space to try     Esc to return"),r(644,foot,1046,121),27,MUTED,false)
+	focus_frame()
+	finish_region()
 
 
 func _star_demo(base: Vector2) -> void:
@@ -189,6 +219,18 @@ func _diagram(base: Vector2) -> void:
 	if page == 0:
 		stops = [Vector2(169, 196), Vector2(773, 196)]
 		kinds = [Shape.Kind.CIRCLE, Shape.Kind.TRIANGLE]
+		var first: Vector2 = base + stops[0]
+		var last: Vector2 = base + stops[1]
+		_preview_start = _space * first
+		_preview_end = _space * last
+		_preview_radius = 88.0 * _space.get_scale().x
+		if not alternate:
+			h.draw_dashed_line(first,last,FAINT,11,23,true,true)
+			if _dragging:
+				var cursor := (_space.affine_inverse() * _tip).clamp(base+Vector2(5,5), base+Vector2(950,368))
+				h.draw_line(first,last if _tip.distance_to(_preview_end) < _preview_radius else cursor,TEAL,19,true)
+			else:
+				glyph("go",first.lerp(last,0.5),86,TEAL)
 		for i in 2:
 			var person: Vector2 = base + stops[int(alternate)] + Vector2(63 + 42*i, -51)
 			station_icon(person, Shape.Kind.TRIANGLE, 15, TEAL, TEAL)

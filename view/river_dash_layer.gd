@@ -3,7 +3,16 @@ extends Node2D
 ## 河道上的线路用虚线表现：在实线之上按"水色"间隔涂掉一段，
 ## 视觉上留下彩色的虚线与水面间隙（桥梁刻度仍由 BridgeLayer 绘制）。
 
-const WATER_COLOR := MapView.WATER
+var water_color := MapView.WATER
+
+
+func set_night_strength(value: float) -> void:
+	var next := MapView.WATER.lerp(MapView.TerrainInk.NIGHT_WATER, snappedf(value, 1.0 / 96.0))
+	if not water_color.is_equal_approx(next):
+		water_color = next
+		queue_redraw()
+
+
 const WATER_WIDTH := 16.0
 const PERIOD := 22.0
 const GAP := 11.0
@@ -53,4 +62,4 @@ static func water_gaps(net: MetroNetwork, origin := Vector2.ZERO, scale := Vecto
 
 func _draw() -> void:
 	for dash in _dashes:
-		draw_line(dash[0], dash[1], WATER_COLOR, WATER_WIDTH, true)
+		draw_line(dash[0], dash[1], water_color, WATER_WIDTH, true)

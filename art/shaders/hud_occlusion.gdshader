@@ -1,8 +1,7 @@
 shader_type canvas_item;
 
-// Screen-space "ghost" mask for HUD corner groups. Non-interactive pixels
-// remain opaque; a group whose rectangle contains a station fades back so the
-// station remains visible. Input pass-through is handled by Hud.ui_ghost_at().
+// Fade covered stations into view only during a drag in manual view.
+// Starting a new tap still hits the visible toolbar.
 
 uniform vec2 viewport_size = vec2(2400.0, 1200.0);
 uniform vec4 tl_rect = vec4(0.0);

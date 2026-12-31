@@ -94,9 +94,16 @@ func _apply(camera: Camera2D, mid: Vector2, size: Vector2, world: Vector2, facto
 func fit(camera: Camera2D, size: Vector2, world: Vector2) -> void:
 	var margin := size * Vector2(0.40, 0.32) / zoom
 	margin = margin.min(world * 0.5)
-	center = center.clamp(margin, world - margin)
-	camera.position = center
+	# 竖屏可能看得到整座城市。只约束实际镜头，保留上一手势指定的中心。
+	camera.position = center.clamp(margin, world - margin)
 	camera.zoom = Vector2.ONE * zoom
+
+
+## 在密集全景中从车站卡直接进入局部视野，沿用滚轮与捏合的移动边界。
+func locate(camera: Camera2D, size: Vector2, world: Vector2, target: Vector2, safe: Rect2) -> void:
+	_anchor = target
+	var detail := MAX_ZOOM if size.y > size.x * 0.94 else 2.55
+	_apply(camera, safe.get_center(), size, world, maxf(detail, camera.zoom.x))
 
 
 func reset(camera: Camera2D, world: Vector2, automatic_zoom: float) -> void:
@@ -219,25 +226,27 @@ func handle(event: InputEvent, vp: Viewport, camera: Camera2D, editor: LineEdito
 
 var _bounds := Rect2()
 var _revision := -1
-var _narrow := false
+var _last_size := Vector2.ZERO
+var _net_id := 0
 
 
-## 竖窗优先展示整个已建网络。包含实际绕行折点，编辑过程中固定画面以免吸附目标移动。
-func follow(camera: Camera2D, net: MetroNetwork, size: Vector2, natural: float, editing: bool, delta: float) -> void:
+## 取景框包括绕行折点和站台周围的乘客。只调整展示相机，不参与放站和存档的倍率计算。
+func follow(camera: Camera2D, net: MetroNetwork, size: Vector2, natural: float, editing: bool,
+		delta: float, safe := Rect2(), instant := false) -> void:
 	var world := net.level.world_size
 	if manual:
 		fit(camera, size, world)
-		_narrow = false
-		return
-	if size.y <= size.x * 1.03 or net.stations.size() < 2 or net.level.sandbox:
-		if _narrow:
-			camera.position = world * 0.5
-		_narrow = false
-		camera.zoom = Vector2.ONE * natural
+		_last_size = Vector2.ZERO
 		return
 	if editing:
 		return
-	if _revision != net.version:
+	if net.stations.size() < 2 or not safe.has_area():
+		camera.position = world * 0.5
+		camera.zoom = Vector2.ONE * natural
+		_last_size = Vector2.ZERO
+		return
+	if _revision != net.version or _net_id != net.get_instance_id():
+		_net_id = net.get_instance_id()
 		_revision = net.version
 		_bounds = Rect2(net.stations[0].pos, Vector2.ZERO)
 		for st in net.stations:
@@ -245,13 +254,19 @@ func follow(camera: Camera2D, net: MetroNetwork, size: Vector2, natural: float, 
 		for line in net.lines:
 			for p in line.geometry.track().points:
 				_bounds = _bounds.expand(p)
-	var k := minf(size.x / 1350.0, (size.y - 1080.0) / 790.0)
-	var fit_x := size.x / (_bounds.size.x + 252.0)
-	var fit_y := (size.y - k * 905.0) / (_bounds.size.y + 192.0)
-	var goal := clampf(minf(fit_x, fit_y), 1.0, 3.35)
-	var half := (size * 0.48 / goal).min(world * 0.5)
-	var aim := _bounds.get_center().clamp(half, world - half)
-	var weight := 1.0 if not _narrow else 1.0 - exp(-5.0 * delta)
-	_narrow = true
+	var portrait := size.y > size.x * 0.94
+	var margin := Vector2(58, 60) if portrait else Vector2(45, 47)
+	var fit_x := safe.size.x / (_bounds.size.x + 2.0 * margin.x)
+	var fit_y := safe.size.y / (_bounds.size.y + 2.0 * margin.y)
+	var goal := minf(minf(fit_x, fit_y), 3.35 if portrait and not net.level.sandbox else natural)
+	var shift := (size * 0.5 - safe.get_center()) / goal
+	var room := ((safe.size / goal - _bounds.size) * 0.5 - margin).max(Vector2.ZERO)
+	var offset := Vector2.ZERO if portrait and not net.level.sandbox else (world * 0.5 - _bounds.get_center()).clamp(-room, room)
+	# 前期站点可能聚集在某个城区。随城市扩张从城区中心平滑过渡到全图中心。
+	if not net.level.sandbox:
+		offset *= smoothstep(6.0, 26.0, float(net.stations.size()))
+	var aim := _bounds.get_center() + shift + offset
+	var weight := 1.0 if instant or _last_size != size else 1.0 - exp(-6.5 * delta)
+	_last_size = size
 	camera.position = camera.position.lerp(aim, weight)
 	camera.zoom = camera.zoom.lerp(Vector2.ONE * goal, weight)

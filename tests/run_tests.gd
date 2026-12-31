@@ -25,6 +25,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_map_editor.gd",
 	"res://tests/test_cloud.gd",
 	"res://tests/test_community.gd",
+	"res://tests/test_account.gd",
 	"res://tests/test_fleet.gd",
 	"res://tests/test_stock.gd",
 	"res://tests/test_loops.gd",
@@ -39,6 +40,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_workshop.gd",
 	"res://tests/test_gallery.gd",
 	"res://tests/test_presentation.gd",
+	"res://tests/test_typography.gd",
 	"res://tests/test_operations.gd",
 ]
 

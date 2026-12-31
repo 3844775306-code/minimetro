@@ -11,6 +11,15 @@ const MAP_AREA := Rect2(200.0, 160.0, 2000.0, 980.0)
 static var _cache: Array[CityMap] = []
 
 
+## 预告卡和实际开局必须使用完全相同的官方地图顺序。
+static func daily_city(date: String) -> CityMap:
+	var official: Array[CityMap] = []
+	for candidate in all():
+		if not candidate.is_custom:
+			official.append(candidate)
+	return official[GameMode.daily_city_index(date, official.size())]
+
+
 static func all() -> Array[CityMap]:
 	if _cache.is_empty():
 		_cache = _build_all()

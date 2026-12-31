@@ -10,7 +10,6 @@ const FOLDER := "user://route_maps/"
 var size := Vector2i(2560, 1570)
 var title := ""
 var shapes := []
-var font: Font
 
 
 func _line(points: PackedVector2Array, color: Color, width: float) -> void:
@@ -27,11 +26,12 @@ func _circle(pos: Vector2, radius: float, color: Color) -> void:
 	shapes.append(["dot", pos, color, radius])
 
 
-func _text(value: String, pos: Vector2, px: int, color: Color, width: float) -> void:
+func _text(value: String, pos: Vector2, px: int, color: Color, width: float, weight := UiFonts.MEDIUM) -> void:
+	var font := UiFonts.get_font(weight, true)
 	var actual := font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
 	if actual > width:
 		px = maxi(12, floori(width / actual * px))
-	shapes.append(["text", pos, color, px, value])
+	shapes.append(["text", pos, color, px, value, weight])
 
 
 func _station(pos: Vector2, kind: int, interchange: bool) -> void:
@@ -52,7 +52,6 @@ func _station(pos: Vector2, kind: int, interchange: bool) -> void:
 
 func compose(frame: Dictionary, level: LevelData, caption: String) -> void:
 	shapes.clear()
-	font = UiFonts.get_font()
 	title = caption
 	var routes: Array = frame.lines
 	var stops: Array = frame.stops
@@ -60,9 +59,10 @@ func compose(frame: Dictionary, level: LevelData, caption: String) -> void:
 	size.y = 1500 + 76 * rows
 	_poly(DrawUtil.rounded_rect(Rect2(Vector2.ZERO, Vector2(size)), 0.01), PAPER)
 	_poly(DrawUtil.rounded_rect(Rect2(80, 63, 15, 68), 7), TEAL)
-	_text(title, Vector2(128, 119), 61, DARK, 1450)
-	_text(Loc.t("路网图     %d 条线路    /    %d 座车站", "NETWORK     %d lines    /    %d stops") % [routes.size(), stops.size()],
-		Vector2(1703, 109), 37, TEAL, 768)
+	_text(title, Vector2(128, 119), 61, DARK, 1450, UiFonts.TITLE)
+	var route_count := Loc.t("路网图     %d 条线路", "NETWORK     %d line" if routes.size() == 1 else "NETWORK     %d lines") % routes.size()
+	var stop_count := Loc.t("%d 座车站", "%d stop" if stops.size() == 1 else "%d stops") % stops.size()
+	_text(route_count + "    /    " + stop_count, Vector2(1703, 109), 37, TEAL, 768, UiFonts.ACTION)
 	var mask := DrawUtil.rounded_rect(Rect2(OFFSET, level.world_size), 30)
 	_poly(mask, WHITE)
 	var land := Ink.new()
@@ -117,7 +117,7 @@ func compose(frame: Dictionary, level: LevelData, caption: String) -> void:
 			_badge(label_pos + OFFSET, color, row[0] + 1)
 		var key := Vector2(109 + i % 8 * 300, 1460 + i / 8 * 76)
 		_badge(key, color, row[0] + 1)
-		var count := Loc.t("%d 站", "%d stops") % row[3].size()
+		var count := Loc.t("%d 站", "%d stop" if row[3].size() == 1 else "%d stops") % row[3].size()
 		if row[4]:
 			count += Loc.t("   环线", "   Loop")
 		_text(count, key + Vector2(44, 11), 30, DARK, 211)
@@ -147,9 +147,9 @@ func _badge(pos: Vector2, color: Color, number: int) -> void:
 	_circle(pos, 29, WHITE)
 	_circle(pos, 25, color)
 	var px := 26 if number < 100 else 19
-	var w := font.get_string_size(str(number), HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+	var w := UiFonts.get_font(UiFonts.ACTION, true).get_string_size(str(number), HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
 	var ink := Color.BLACK if color.srgb_to_linear().get_luminance() > 0.179 else Color.WHITE
-	_text(str(number), pos + Vector2(-minf(40, w) * 0.5, px * 0.34), px, ink, 40)
+	_text(str(number), pos + Vector2(-minf(40, w) * 0.5, px * 0.34), px, ink, 40, UiFonts.ACTION)
 
 
 func paint(surface: CanvasItem) -> void:
@@ -158,7 +158,7 @@ func paint(surface: CanvasItem) -> void:
 			"line": surface.draw_polyline(s[1], s[2], s[3], true)
 			"fill": surface.draw_colored_polygon(s[1], s[2])
 			"dot": surface.draw_circle(s[1], s[3], s[2], true, -1.0, true)
-			"text": surface.draw_string(font, s[1], s[4], HORIZONTAL_ALIGNMENT_LEFT, -1, s[3], s[2])
+			"text": surface.draw_string(UiFonts.get_font(s[5], true), s[1], s[4], HORIZONTAL_ALIGNMENT_LEFT, -1, s[3], s[2])
 
 
 func svg() -> String:
@@ -181,7 +181,7 @@ func svg() -> String:
 			"dot":
 				lines.append('<circle cx="%.2f" cy="%.2f" fill="%s" r="%.2f"/>' % [s[1].x, s[1].y, color, s[3]])
 			"text":
-				lines.append('<text x="%.2f" y="%.2f" fill="%s" font-size="%d" font-family="Microsoft YaHei, Noto Sans SC, sans-serif">%s</text>' % [s[1].x, s[1].y, color, s[3], s[4].xml_escape()])
+				lines.append('<text x="%.2f" y="%.2f" fill="%s" font-size="%d" font-family="Inter, Noto Sans SC, Microsoft YaHei, sans-serif" font-weight="%d" style="font-variant-numeric:tabular-nums">%s</text>' % [s[1].x, s[1].y, color, s[3], s[5], s[4].xml_escape()])
 	lines.append("</svg>")
 	return "\n".join(lines)
 

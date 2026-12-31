@@ -5,18 +5,23 @@ extends Node2D
 
 const TerrainInk := preload("res://view/terrain_ink.gd")
 const WATER := TerrainInk.WATER
-const PAPER := Color("#F3EFE6")
-const PAPER_EDGE := Color("#E2DAC9")
-const RIVER_EDGE := Color("#B7D3DB")
+const PAPER := Color("#F8F5EC")
+const PAPER_EDGE := Color("#E1E2D7")
+const RIVER_EDGE := Color("#91C9D0")
 const PAPER_SHADOW := Color(0.10, 0.12, 0.14, 0.07)
 ## 地图外的"桌面"颜色：相机拉远后看到的是桌面/地图外框，不是海水
-const DESK := Color("#D8D0C1")
+const DESK := Color("#E5ECE5")
 
 var level: LevelData = null
 var _land := PackedVector2Array()
 var terrain := TerrainInk.new()
 var _network: MetroNetwork
 var _version := -1
+var label_area := Rect2()
+var _english := false
+var _name_size := 23
+var _label_view := Vector2i.ZERO
+var _units_per_dp := 1.0
 var _banks: Array[PackedVector2Array] = []
 ## 0 = 白天，1 = 夜晚。只改变地面/水面/桌面颜色，不盖全屏暗色滤镜。
 var _night := 0.0
@@ -35,7 +40,30 @@ func set_night_strength(value: float) -> void:
 		queue_redraw()
 
 
+## 地图逐步向外扩展时，不能让地名跟着缩到几个像素。
+## 使用有限的字号档位。位置与路网冲突的标签交给 TerrainInk 隐藏。
+static func landmark_size(dp_per_unit: float) -> int:
+	for px in [23, 28, 34, 42, 52, 64]:
+		if px * dp_per_unit >= 10.0:
+			return px
+	return 64 if 64 * dp_per_unit >= 8.0 else 0
+
+
 func _process(_delta: float) -> void:
+	if not is_visible_in_tree() or level == null:
+		return
+	var vp := get_viewport()
+	if _label_view != vp.get_window().size:
+		_label_view = vp.get_window().size
+		_units_per_dp = preload("res://input/map_gestures.gd").units_per_dp(vp)
+	var canvas := get_global_transform_with_canvas()
+	var target := landmark_size(canvas.get_scale().x / _units_per_dp)
+	var bounds := label_area if label_area.has_area() else get_viewport_rect()
+	var changed := terrain.update_name_view(canvas.affine_inverse() * bounds)
+	if changed or _name_size != target or _english != Loc.is_english():
+		_name_size = target
+		_english = Loc.is_english()
+		queue_redraw()
 	if _network != null and _version != _network.version:
 		_version = _network.version
 		queue_redraw()
@@ -66,17 +94,16 @@ func setup(p_level: LevelData, net: MetroNetwork = null) -> void:
 func _draw() -> void:
 	if level == null or _land.is_empty():
 		return
-	# 夜晚只让地面/桌面变暗；河流始终保持白天的颜色。
-	var land_color := PAPER.lerp(Color("#4A4E52"), _night)
-	var water_color := WATER
-	var desk_color := DESK.lerp(Color("#393C3F"), _night)
-	var edge_color := PAPER_EDGE.lerp(Color("#2E3134"), _night)
-	var river_edge := RIVER_EDGE
+	# 桥下缺口和地图水面共用昼夜色，避免夜间出现白色断口。
+	var land_color := PAPER.lerp(Color("#122E3C"), _night)
+	var water_color := WATER.lerp(TerrainInk.NIGHT_WATER, _night)
+	var desk_color := DESK.lerp(Color("#0B212F"), _night)
+	var edge_color := PAPER_EDGE.lerp(Color("#254351"), _night)
+	var river_edge := RIVER_EDGE.lerp(Color("#39748A"), _night)
 	var shadow := Color(0.10, 0.12, 0.14, lerpf(0.07, 0.18, _night))
 	# 相机拉远时看到世界外圈：是桌面/地图外框，不是水
-	draw_rect(Rect2(Vector2(-1600.0, -1600.0),
-		level.world_size + Vector2(3200.0, 3200.0)), desk_color)
-	draw_rect(Rect2(Vector2.ZERO, level.world_size), water_color)
+	draw_rect(Rect2(Vector2.ZERO, level.world_size).grow(16000.0), desk_color)
+	draw_colored_polygon(DrawUtil.rounded_rect(Rect2(Vector2.ZERO, level.world_size), level.land_corner_radius + level.land_margin), water_color)
 	draw_colored_polygon(DrawUtil.offset(_land, Vector2(9, 11)), shadow)
 	draw_colored_polygon(_land, land_color)
 	draw_polyline(DrawUtil.closed(_land), edge_color, 3.0, true)
@@ -94,13 +121,13 @@ func _draw() -> void:
 			draw_dashed_line(corners[i], corners[(i + 1) % 4], Color(ink, 0.84), 3, 10, true, true)
 		var names := [[area.get_center().x, area.position.y + 106.0, "老城 · 高峰保护", "Old city · protected"]]
 		names.append_array(level.landmarks)
-		terrain.draw_names(self, names, 23, _night, _network)
+		terrain.draw_names(self, names, _name_size, _night, _network)
 	else:
-		terrain.draw_names(self, level.landmarks, 23, _night, _network)
+		terrain.draw_names(self, level.landmarks, _name_size, _night, _network)
 	# 纸面微颗粒与内侧暖边，让大面积纸色不再平板
 	var grain_color := Color(0.20, 0.18, 0.15, lerpf(0.045, 0.030, _night))
 	for point in _grain:
-		draw_circle(point, 0.8, grain_color, true, -1.0, true)
+		draw_rect(Rect2(point-Vector2(0.7,0.7),Vector2(1.4,1.4)),grain_color)
 	draw_polyline(DrawUtil.closed(_land), Color(1.0, 1.0, 1.0, 0.34), 1.0, true)
 
 

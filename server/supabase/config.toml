@@ -1,0 +1,3 @@
+# Sessions belong to Railweft. Only the four entry actions are public.
+[functions.railweft-account]
+verify_jwt = false

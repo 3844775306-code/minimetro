@@ -92,6 +92,14 @@ func is_remote() -> bool:
 
 
 ## 给 UI 显示的云端状态，避免把本地示例数据误认为真实排行。
+func refreshing() -> bool:
+	return _remote_live and _remote_pending > 0
+
+
+func ranks_are_live() -> bool:
+	return _remote_live and _remote_loaded and not _remote_failed and _remote_pending == 0
+
+
 func remote_status() -> String:
 	if not _remote_live:
 		return Loc.t("本机记录", "On this device")

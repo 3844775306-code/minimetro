@@ -39,6 +39,15 @@ class Markings:
 						for k in steps + 1:
 							var xf := path.sample(lerpf(span.x, span.y, float(k) / steps))
 							rail.append(origin + (xf.origin + xf.y * side * 9.0) * scale)
+						# 直线段只保留两端，弯道和并轨段保持原采样。
+						if rail.size()>2 and rail[0].distance_to(rail[-1])>1.0:
+							var flat := true
+							for n in range(1,rail.size()-1):
+								if rail[n].distance_squared_to(Geometry2D.get_closest_point_to_segment(rail[n],rail[0],rail[-1]))>0.01:
+									flat = false
+									break
+							if flat:
+								rail = PackedVector2Array([rail[0],rail[-1]])
 						rails.append(rail)
 					var n := floori((span.y - span.x) / 55.0)
 					for k in n:
@@ -63,10 +72,14 @@ class Markings:
 		var dark := Color("#32433E")
 		var rim := Color("#FCF9F1")
 		for rail in rails:
-			surface.draw_polyline(rail, Color("#F7FAF8"), 4.8, true)
-			surface.draw_polyline(rail, Color("#497385"), 2.1, true)
+			if rail.size()==2:
+				surface.draw_line(rail[0],rail[1],Color("#F7FAF8"),4.8,true)
+				surface.draw_line(rail[0],rail[1],Color("#497385"),2.1,true)
+			else:
+				surface.draw_polyline(rail,Color("#F7FAF8"),4.8,true)
+				surface.draw_polyline(rail,Color("#497385"),2.1,true)
 		for joint in joints:
-			surface.draw_polyline(joint, Color("#436779"), 3.0, true)
+			surface.draw_line(joint[0],joint[1],Color("#436779"),3.0,true)
 		for bore in bores:
 			surface.draw_polyline(bore.path, dark, 16.0, true)
 			surface.draw_polyline(bore.path, rim, 11.5, true)

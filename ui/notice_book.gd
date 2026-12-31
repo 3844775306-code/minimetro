@@ -79,7 +79,7 @@ func draw(size: Vector2) -> void:
 	label(Loc.t("织轨  ·  第三方许可", "Railweft  ·  Licenses"), r(95, 40, end - 385, 99), 48)
 	button("back", r(end - 231, 44, 231, 88), Loc.t("返回", "Back"))
 	var width := (end - 95.0) / 3.0
-	var tabs := ["Noto Sans SC", "Godot Engine", Loc.t("引擎组件", "Dependencies")]
+	var tabs := ["Noto Sans SC + Inter", "Godot Engine", Loc.t("引擎组件", "Dependencies")]
 	for i in 3:
 		button(["font", "godot", "others"][i], r(95 + width*i, 167, width-10, 93), tabs[i], i == section)
 	fill(r(95, 298, end - 95, foot - 332), WHITE, 23, FAINT)

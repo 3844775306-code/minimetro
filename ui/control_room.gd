@@ -6,11 +6,10 @@ var _points := {}
 
 func draw(size: Vector2) -> void:
 	begin(size)
-	h.draw_rect(Rect2(Vector2.ZERO, vp), PAPER)
 	markers.clear()
 	var stack := narrow()
-	if stack:
-		fit_region(Vector2(1300, 2290))
+	var bg := rail_layout(Vector2(2400, 1230), Vector2(1300, 2290))
+	h.draw_rect(bg, PAPER)
 	_header(stack)
 	if stack:
 		origin = Vector2(-10, 122)
@@ -29,23 +28,88 @@ func draw(size: Vector2) -> void:
 		JOURNEY: _journey()
 		FLOWS: _flows_panel()
 		TRIAL: _results()
-	if stack:
-		finish_region()
+	if explaining or confirming or discarding:
+		origin = Vector2.ZERO
+		hits.clear()
+		_confirmation(bg)
+	elif trial != null and not trial.ended:
+		for key in hits.keys():
+			if key not in ["cancel", "close"]:
+				hits.erase(key)
+	finish_region()
+	focus_frame()
 
 
 func _header(stack: bool) -> void:
 	var pending := not changes().is_empty()
-	var exit_label := Loc.t("放弃草稿", "Discard") if pending else Loc.t("返回地图", "Back")
+	var exit_label := Loc.t("退出编辑", "Exit editor") if pending else Loc.t("返回路网", "Network")
 	if trial != null and not trial.ended:
-		exit_label = Loc.t("停止", "Stop")
-	button("close", r(77, 47, 220, 89), exit_label, false, 27)
-	label(Loc.t("调度室", "Dispatch"), r(338, 36, 318, 111), 51)
+		exit_label = Loc.t("停止试跑", "Stop")
+	tool_button("close", r(61, 41, 243, 100), "back", exit_label, false, 31)
+	h.draw_line(at(317, 59), at(317, 124), FAINT, 2)
+	face(Loc.t("调度室", "Dispatch"), r(363, 36, 318, 111), 54)
 	var labels := [Loc.t("交路排班", "Service"), Loc.t("乘客行程", "Journeys"), Loc.t("起讫客流", "Flows"), Loc.t("试运营", "Trial")]
+	var symbols := ["tune", "train", "flow", "chart"]
 	for i in labels.size():
-		button("tab%d" % i, r((75 if stack else 734) + (292 if stack else 312) * i, 170 if stack else 47,
-			274 if stack else 288, 89), labels[i], tab == i, 29, INK)
-	right("%s   %s" % [sim.weekday_name(), sim.clock_text()], r(770 if stack else 1994, 48, 447 if stack else 323, 87), 30, TEAL)
+		var rect := r((75 if stack else 681) + (292 if stack else 309) * i, 164 if stack else 40, 273 if stack else 288, 100)
+		hits["tab%d" % i] = rect
+		if tab == i or rect.has_point(mouse):
+			fill(rect, INK if tab == i else MINT, 16)
+		glyph(symbols[i], rect.position + Vector2(51, 50), 41, BRIGHT if tab == i else TEAL)
+		mid(labels[i], rect.grow_individual(-79, 0, -20, 0), 32, WHITE if tab == i else INK)
+	trailing("%s   /   %s" % [h.map_name, sim.clock_text()], r(710 if stack else 1926, 48, 507 if stack else 391, 87), 31, TEAL)
 	rule(76, 294 if stack else 177, 1226 if stack else 2324)
+
+
+func _confirmation(bg: Rect2) -> void:
+	h.draw_rect(bg, Color(INK, 0.52))
+	var center_point := bg.get_center()
+	if discarding:
+		var box := Rect2(center_point-Vector2(555,270), Vector2(1110,540))
+		fill(box, WHITE, 30)
+		var corner := box.position + Vector2(58, 43)
+		glyph("alert", corner + Vector2(31, 45), 55, RED)
+		face(Loc.t("放弃 B 排班？", "Discard schedule B?"), Rect2(corner+Vector2(86,0),Vector2(892,92)),47)
+		var text := Loc.t("还有 %d 条线路的排班未应用。放弃后将清除草稿和试运营结果，原路网保持不变。", "%d route(s) have unapplied changes. Discarding removes the draft and trial results. Live service stays unchanged.")
+		paragraph(text % changes().size(), Rect2(corner+Vector2(3,135),Vector2(989,160)),36)
+		action_button("dismiss",Rect2(corner+Vector2(0,326),Vector2(533,112)), Loc.t("继续编辑","Keep editing"),false,35)
+		tab_button("discard",Rect2(corner+Vector2(561,326),Vector2(432,112)), Loc.t("放弃并返回","Discard and exit"),true,34,RED)
+		return
+	var size := Vector2(1110, 692 if confirming else 744)
+	var box := Rect2(center_point - size * 0.5, size)
+	fill(box, WHITE, 30)
+	var a := box.position + Vector2(58, 45)
+	var title := Loc.t("确认应用 B 排班", "Apply schedule B?") if confirming else Loc.t("同一批客流如何比较", "How this trial works")
+	glyph("switch" if confirming else "info", a + Vector2(30, 43), 57, TEAL)
+	face(title, Rect2(a + Vector2(91, 0), Vector2(889, 86)), 45)
+	if confirming:
+		var ids := PackedStringArray()
+		var edits := changes()
+		for id in edits:
+			ids.append(str(int(id) + 1))
+		face(Loc.t("调整 %d 条线路", "Changing %d route(s)") % ids.size(), Rect2(a + Vector2(0, 127), Vector2(972, 73)), 36, TEAL)
+		face(Loc.t("线路  %s", "Lines  %s") % "  /  ".join(ids), Rect2(a + Vector2(0, 202), Vector2(991, 65)), 29)
+		paragraph(Loc.t("将草稿中的交路、间隔、停站和高峰安排写入本局，随后返回路网。试运营中的时间、金币与客流不会带回。", "The draft replaces train assignments, headways, stop patterns and rush service. You will return to the network. Trial time, cash and passengers stay in the trial."),
+			Rect2(a + Vector2(0, 302), Vector2(992, 163)), 33)
+		button("dismiss", Rect2(a + Vector2(0, 481), Vector2(383, 107)), Loc.t("继续编辑", "Keep editing"), false, 32)
+		action_button("confirm", Rect2(a + Vector2(418, 481), Vector2(575, 107)), Loc.t("确认并返回路网", "Apply and return"), false, 35)
+	else:
+		paragraph(Loc.t("A 沿用现有排班，B 使用全部线路的草稿。两边从同一时刻出发，站点固定，接收完全相同的新乘客。任意一边超载，两边同时停止。\n\n换乘重新计时，未上车的等待也计入平均候车。净收益为票款减去按时分摊的维护费，不含补贴。试跑不消耗库存，也不写入存档。",
+			"A keeps the live schedule. B uses all edited routes. Stops and arrivals are identical. Both start together and stop if either overloads.\n\nWaiting includes transfers and unfinished queues. Net income is fares minus prorated maintenance, excluding grants. Trials never spend live stock or write to saves."),
+			Rect2(a + Vector2(0, 134), Vector2(991, 370)), 33)
+		action_button("dismiss", Rect2(a + Vector2(0, 531), Vector2(992, 107)), Loc.t("返回试运营", "Back to trial"), false, 34)
+
+
+func _stop_header(route: MetroLine) -> void:
+	fill(r(82, 207, 199, 85), route.color, 18)
+	mid(Loc.t("%d 号线", "Line %d") % (route.id+1), r(87, 207, 189, 85), 33, on_route(route.color))
+	var source := sim.network.station_by_id(source_id)
+	if source != null and route.has_station(source):
+		face(Loc.t("第 %02d 站", "Stop %02d") % (source.id+1), r(319, 204, 286, 89), 38)
+		face(Loc.t("%d 人候车", "%d waiting") % source.waiting.size(), r(606, 206, 305, 87), 34, RED if source.waiting.size() >= source.capacity else TEAL)
+	else:
+		face(Loc.t("%d 站   ·   %d 列车   ·   %.1f 公里", "%d stops   ·   %d trains   ·   %.1f km") % [
+			route.stops.size(), route.trains.size(), route.geometry.total_length / 100.0], r(319, 207, 663, 85), 30)
 
 
 func _map_heading() -> void:
@@ -54,10 +118,7 @@ func _map_heading() -> void:
 	match tab:
 		TIMETABLE:
 			if line != null:
-				fill(r(82, 207, 199, 85), line.color, 18)
-				center(Loc.t("%d 号线", "Line %d") % (line.id+1), r(87, 207, 189, 85), 30, on_route(line.color))
-				label(Loc.t("%d 站   ·   %d 列车   ·   %.1f 公里", "%d stops   ·   %d trains   ·   %.1f km") % [
-					line.stops.size(), line.trains.size(), line.geometry.total_length / 100.0], r(319, 207, 665, 85), 29)
+				_stop_header(line)
 				chevron("prev", r(1037, 207, 86, 86), false)
 				chevron("next", r(1142, 207, 86, 86), true)
 				return
@@ -72,7 +133,7 @@ func _map_heading() -> void:
 	right(detail, r(585, 202, 650, 94), 24, MUTED)
 
 
-func _map() -> void:
+func _map(comparison := []) -> void:
 	var rect := r(80, 316, 1160, 580)
 	var scale := rect.size / sim.level.world_size
 	fill(rect, WHITE, 24, FAINT)
@@ -115,6 +176,28 @@ func _map() -> void:
 			emphasis[trip.destination] = RED
 		if person.station != null:
 			emphasis[person.station.id] = GOLD
+	if tab == TRIAL and not comparison.is_empty():
+		var route: MetroLine = comparison[0]
+		var spec_b: Dictionary = comparison[2]
+		var section := route.bounds(spec_b.sections.get(comparison[3], Train.FULL))
+		var marks := route.geometry.stop_offsets
+		_ink(route, 0, route.geometry.total_length, rect, scale, 9, Color(route.color, 0.47))
+		_ink(route, marks[section.x], route.geometry.total_length if route.is_loop else marks[section.y], rect, scale, 13, route.color)
+		emphasis[route.stops[section.x].id] = TEAL
+		emphasis[route.stops[section.y].id] = RED
+		if not route.is_loop and comparison[3] >= 0:
+			var spec_a: Dictionary = comparison[1]
+			var from := route.bounds(spec_a.sections[comparison[3]])
+			for axis in 2:
+				var old_id := route.stops[from[axis]].id
+				if not emphasis.has(old_id):
+					emphasis[old_id] = MUTED
+	if tab in [TRIAL, TIMETABLE] and _points.has(source_id):
+		var p: Vector2 = _points[source_id]
+		h.draw_circle(p, 34, Color(GOLD, 0.33), true, -1, true)
+		h.draw_arc(p, 32, 0, TAU, 40, GOLD, 4, true)
+		if not emphasis.has(source_id):
+			emphasis[source_id] = GOLD
 	# 固定站点与列车先占位，再给起终点和其他站号找空位。
 	var reserved: Array[Rect2] = []
 	var labels: Array = emphasis.keys()
@@ -269,8 +352,16 @@ func _map_footer() -> void:
 func _timetable() -> void:
 	var issue := problem()
 	var count := changes().size()
-	label(Loc.t("列车交路", "Train assignment"), r(1335, 203, 582, 67), 37)
-	right(Loc.t("草稿  ·  %d 条改动", "Draft  ·  %d changed") % count, r(1890, 203, 428, 67), 25, TEAL)
+	face(Loc.t("列车交路", "Train service"), r(1335, 203, 344, 67), 41)
+	right(Loc.t("草稿  ·  %d 线改动", "Draft  ·  %d changed") % count, r(1679, 203, 271, 67), 25, TEAL)
+	for j in 2:
+		var key := "undo" if j == 0 else "redo"
+		var box := r(1979 + j*177, 190, 162, 82)
+		var title := Loc.t("撤销","Undo") if j == 0 else Loc.t("重做","Redo")
+		if (_undo if j == 0 else _redo).is_empty():
+			mid(title, box, 27, MUTED, false)
+		else:
+			tool_button(key, box, key, title, false, 27)
 	if line == null:
 		center(Loc.t("没有可排班的线路", "No routes to schedule"), r(1335, 448, 986, 108), 31, MUTED)
 		return
@@ -319,8 +410,8 @@ func _timetable() -> void:
 	else:
 		label(Loc.t("可跨线路编辑 B 方案，先试运营再决定是否应用", "Edit B across routes, then test before applying"), r(1336, 931, 981, 67), 24, TEAL)
 	button("reset", r(1333, 1019, 247, 105), Loc.t("重置草稿", "Reset draft"), false, 27)
-	button("tab03", r(1599, 1019, 321, 105), Loc.t("对比试运营", "Compare A/B"), true, 27, INK)
-	button("apply", r(1939, 1019, 380, 105), Loc.t("应用方案", "Apply draft"), true, 30, TEAL if issue == "" else MUTED)
+	button("apply", r(1599, 1019, 300, 105), Loc.t("应用方案", "Apply draft"), false, 28)
+	action_button("tab03", r(1920, 1019, 399, 105), Loc.t("对比试运营", "Compare A/B"), false, 30)
 
 
 func _riders() -> void:
@@ -450,124 +541,128 @@ func _duty_text(settings: Dictionary, car: int, stops: int) -> String:
 	return Loc.t("%d 号车   %s", "Train %d   %s") % [car + 1, detail]
 
 
-## 只修改一列车时，在同一站序上对齐展示两案的实际服务区间。
-func _comparison_diagram(row: Array) -> void:
-	var route: MetroLine = row[0]
-	var car: int = row[3]
-	var n := route.stops.size()
-	if n < 2 or car < 0:
-		return
-	rule(106, 566, 1212)
-	center(Loc.t("交路范围", "Span"), r(91, 615, 147, 72), 24, MUTED)
-	for j in 2:
-		var data: Dictionary = row[j+1]
-		var span := route.bounds(data.sections[car])
-		var x := 288 if j == 0 else 783
-		var dx := 402.0 / (n - 1)
-		var x1 := x + dx * span.x
-		var x2 := x + dx * span.y
-		h.draw_line(at(x, 651), at(x+402, 651), FAINT, 9, true)
-		h.draw_line(at(x1, 651), at(x2, 651), route.color, 12, true)
-		for i in n:
-			var edge := i == span.x or i == span.y
-			if not edge and dx < 15:
-				continue
-			var point := at(x + dx*i, 651)
-			var tint := INK if i >= span.x and i <= span.y else FAINT
-			h.draw_circle(point, 15 if edge else 9, tint, true, -1, true)
-			h.draw_circle(point, 10 if edge else 5, WHITE, true, -1, true)
-		for k in 2:
-			var at_x := clampf(x1 if k == 0 else x2, x + 24.0, x + 376.0)
-			var y := 582 if k == 0 else 671
-			center("#%02d" % (route.stops[span[k]].id+1), r(at_x-51, y, 102, 50), 23, INK)
-
-
+## 多条线路或多列车改动逐项翻看。试跑始终采用全部草稿，地图明确标出 B 的区间。
 func _trial_plan() -> void:
-	label(Loc.t("同局试运营", "Service trial"), r(82, 203, 779, 89), 42)
-	button("tab00", r(888, 207, 350, 85), Loc.t("编辑 B 方案", "Edit plan B"), false, 27)
 	var edits := changes()
 	var rows := _comparisons(edits)
-	var start := compare_page * 3
-	var running := trial != null and not trial.ended
-	fill(r(80, 329, 1160, 446), WHITE, 24, FAINT)
-	label(Loc.t("线路", "Route"), r(107, 356, 130, 64), 24, MUTED)
-	label(Loc.t("A   当前运营", "A   Current"), r(273, 353, 435, 68), 28, INK)
-	label(Loc.t("B   调度草稿", "B   Draft"), r(768, 353, 432, 68), 28, TEAL)
-	rule(106, 440, 1212)
-	for i in range(start, mini(rows.size(), start + 3)):
-		var row: Array = rows[i]
-		var route: MetroLine = row[0]
-		var y := 453 + 104*(i - start)
-		fill(r(107, y+12, 113, 67), route.color, 18)
-		center(str(route.id+1), r(107, y+12, 113, 67), 25, on_route(route.color))
-		for j in 2:
-			var x := 273 if j == 0 else 768
-			var data: Dictionary = row[j+1]
-			label(_describe(data), r(x, y, 449, 47), 24, INK if j == 0 else TEAL)
-			label(_duty_text(data, row[3], route.stops.size()), r(x, y+44, 449, 43), 23, MUTED)
-		if i - start < 2 and i+1 < rows.size():
-			rule(106, y+94, 1212)
-	if rows.size() == 1:
-		_comparison_diagram(rows[0])
-	elif rows.is_empty():
-		center(Loc.t("先在地图上建一条线，再来调整排班。", "Build a route on the map before scheduling."), r(128, 513, 1054, 145), 28, MUTED)
-	var summary := Loc.t("B 与 A 相同，可先编辑排班再对比", "Identical schedules. Edit service to compare.") if edits.is_empty() else \
-		Loc.t("共 %d 条线路有调整，全部纳入试运营", "Changed routes in this trial · %d") % edits.size()
-	if rows.size() > 3:
-		chevron("prev", r(920, 786, 87, 87), false)
-		chevron("next", r(1149, 786, 87, 87), true)
-		center("%d / %d" % [compare_page+1, ceili(rows.size()/3.0)], r(1014, 790, 128, 80), 25)
-	label(summary, r(82, 793, 814 if rows.size() > 3 else 1156, 74), 26, MUTED if edits.is_empty() else TEAL)
-	for i in Trial.DURATIONS.size():
-		button("duration%d" % i, r(81+393*i, 899, 371, 85), Loc.t("%d 秒", "%d s") % Trial.DURATIONS[i], i == duration, 27, INK)
-	if running:
-		button("cancel", r(81, 1014, 1157, 109), Loc.t("停止试运营", "Stop trial"), true, 31, RED)
+	if rows.is_empty():
+		face(Loc.t("尚未开通线路", "No routes yet"), r(82, 203, 1100, 89), 43)
+		_map()
+		paragraph(Loc.t("先在地图上建一条线，再来调整排班。", "Build a route on the map before scheduling."), r(86, 968, 1106, 139), 32)
+		return
+	compare_page = clampi(compare_page, 0, rows.size()-1)
+	var row: Array = rows[compare_page]
+	var route: MetroLine = row[0]
+	_stop_header(route)
+	if rows.size() > 1:
+		chevron("prev", r(931, 207, 86, 86), false)
+		chevron("next", r(1149, 207, 86, 86), true)
+		mid("%d / %d" % [compare_page+1, rows.size()], r(1019, 211, 128, 79), 26)
 	else:
-		button("start", r(81, 1014, 1157, 109), Loc.t("开始试运营", "Start trial") if trial == null else Loc.t("重新试运营", "Run again"), true, 31)
+		tool_button("tab00", r(953, 206, 284, 88), "edit", Loc.t("编辑排班", "Edit service"), false, 27)
+	_map(row)
+	for i in 2:
+		var y := 919 + i * 107
+		var data: Dictionary = row[i+1]
+		var tint := INK if i == 0 else TEAL
+		var letter := "A" if i == 0 else "B"
+		var caption := Loc.t("原排班", "Current") if i == 0 else Loc.t("试排班", "Draft")
+		fill(r(82, y + 13, 75, 73), tint, 13)
+		mid(letter, r(82, y + 13, 75, 73), 35, WHITE)
+		face(caption, r(183, y, 179, 98), 30, tint)
+		face(_duty_text(data, row[3], route.stops.size()), r(365, y, 412, 98), 29, tint)
+		trailing(_describe(data), r(792, y, 449, 98), 26, MUTED)
+		if i == 0:
+			rule(178, y + 103, 1237)
 
 
 func _results() -> void:
-	label(Loc.t("运营对照", "Comparison"), r(1335, 205, 558, 85), 39)
+	var running := trial != null and not trial.ended
+	var edited := changes().size()
+	face(Loc.t("同一批客流", "Same arrivals"), r(1335, 205, 390, 85), 41)
+	for i in Trial.DURATIONS.size():
+		button("duration%d" % i, r(1742 + 198*i, 202, 180, 87), Loc.t("%d 秒", "%d s") % Trial.DURATIONS[i], i == duration, 29, INK)
 	if trial == null:
-		var text := Loc.t("从当前进度复制两份存档，A 保持原排班，B 使用草稿。\n\n固定车站，两边接收相同的新乘客。若一边因超载结束，两边同时停止计时。\n\n试运营不会推进原局、消耗库存或写入正式存档。", "A and B start from two copies of this game. A keeps the current service, B uses your draft.\n\nStops are fixed. Both receive identical arrivals and stop together if either fails.\n\nThe trial does not advance the live game, spend its resources or write saves.")
-		body(text, r(1337, 349, 971, 495), 31, INK)
+		var summary := Loc.t("全部 %d 条改动一并试跑", "Testing all %d edited routes") % edited if edited > 0 else Loc.t("当前两份排班相同", "Schedules are identical")
+		fill(r(1336, 340, 983, 287), INK, 23)
+		glyph("switch", at(1421, 435), 74, BRIGHT)
+		face(summary, r(1506, 371, 780, 116), 41, WHITE)
+		face(Loc.t("从 %s 同时出发，比较未来 %d 秒", "Start at %s and compare %d seconds") % [sim.clock_text(), Trial.DURATIONS[duration]], r(1380, 492, 895, 92), 31, LIGHT, false)
+		paragraph(Loc.t("A 保留现有排班。B 使用全部线路的草稿。两边车站固定，新增乘客相同，任一边超载就一起停止。", "A keeps the current service. B uses your drafts. Both have the same stops and arrivals. They stop together if either overloads."),
+			r(1339, 689, 960, 174), 33, INK)
 		if feedback != "":
-			body(feedback, r(1337, 927, 973, 175), 28, RED if failed else TEAL)
+			paragraph(feedback, r(1339, 894, 960, 99), 28, RED if failed else TEAL)
+		else:
+			face(Loc.t("不会推进原局、消耗库存或改写存档。", "Live time, stock and saves stay unchanged."), r(1339, 901, 965, 74), 28, TEAL)
+		if line != null:
+			tool_button("why", r(1330, 1014, 298, 111), "info", Loc.t("试跑说明", "Details"), false, 29)
+			action_button("start", r(1652, 1014, 666, 111), Loc.t("开始试运营", "Start trial"), false, 35)
 		return
 	var progress := float(trial.elapsed_ticks) / trial.target_ticks
-	right("%.1f / %d s" % [trial.elapsed_ticks / 60.0, trial.target_ticks / 60], r(1890, 205, 420, 85), 28, TEAL)
-	fill(r(1338, 308, 976, 15), FAINT, 7)
-	fill(r(1338, 308, maxf(16, 976 * progress), 15), TEAL, 7)
-	if not trial.ended:
-		center(Loc.t("同步模拟中   %d%%", "Running both plans   %d%%") % roundi(progress*100), r(1337, 516, 978, 98), 35, TEAL)
+	if running:
+		fill(r(1336, 373, 983, 442), INK, 24)
+		mid(Loc.t("同步模拟中", "Simulating both plans"), r(1360, 417, 932, 82), 36, WHITE)
+		mid("%d%%" % floori(progress * 100), r(1380, 508, 894, 122), 86, BRIGHT)
+		fill(r(1407, 692, 840, 17), DEEP, 7)
+		fill(r(1407, 692, maxf(16, 840 * progress), 17), BRIGHT, 7)
+		mid("%.1f / %d s" % [trial.elapsed_ticks / 60.0, trial.target_ticks / 60], r(1371, 731, 908, 52), 28, LIGHT)
+		button("cancel", r(1337, 1014, 981, 111), Loc.t("停止试运营", "Stop trial"), true, 31, RED)
 		return
-	var caption := Loc.t("新增 %d 人，客流相同", "Same arrivals in both plans · %d") % trial.arrivals
+	_trial_graph()
+	var caption := Loc.t("两侧各新增 %d 人", "%d identical new arrivals") % trial.arrivals
 	if trial.stopped >= 0:
-		caption = Loc.t("%s 超载，两侧同时提前结束", "%s overloaded. Both stopped early.") % ["A","B","A+B"][trial.stopped]
-	label(caption, r(1335, 350, 978, 73), 26, RED if trial.stopped >= 0 else TEAL)
-	var labels := [Loc.t("指标", "Measure"), "A", "B", Loc.t("变化", "B − A")]
-	label(labels[0], r(1338, 431, 303, 57), 25, MUTED)
-	for i in range(1, 4):
-		right(labels[i], r(1660 + (i-1)*222, 431, 195, 57), 25, MUTED)
-	var metrics := [["wait", Loc.t("平均候车 / 秒", "Mean wait / s"), -1, 2],
-		["delivered", Loc.t("送达人数", "Delivered"), 1, 0],
+		caption = Loc.t("%s 超载，两侧在 %.1f 秒同时结束", "%s overloaded. Both stopped at %.1f s.") % [["A","B","A+B"][trial.stopped], trial.elapsed_ticks/60.0]
+	face(caption, r(1336, 536, 663, 54), 26, RED if trial.stopped >= 0 else TEAL)
+	trailing(Loc.t("全网数据", "Network totals"), r(1999, 536, 317, 54), 25, MUTED)
+	var metrics := [["delivered", Loc.t("送达人数", "Delivered"), 1, 0],
+		["wait", Loc.t("平均候车 / 秒", "Mean wait / s"), -1, 2],
 		["waiting", Loc.t("期末候车", "Still waiting"), -1, 0],
 		["fare", Loc.t("票款", "Fares"), 1, 0],
 		["expense", Loc.t("维护费", "Maintenance"), -1, 2],
-		["net", Loc.t("运营净收益", "Net income"), 1, 2]]
+		["net", Loc.t("净收益", "Net income"), 1, 2]]
+	face(Loc.t("指标", "Measure"), r(1338, 589, 303, 55), 26, MUTED, false)
+	for i in 3:
+		trailing(["A", "B", Loc.t("变化", "B − A")][i], r(1660 + i*222, 589, 195, 55), 26, MUTED, true)
 	for i in metrics.size():
 		var key: String = metrics[i][0]
-		var y := 492 + 68*i
+		var y := 649 + 56*i
 		var a: float = trial.results[0][key]
 		var b: float = trial.results[1][key]
-		var change := snappedf(b - a, 0.01)
+		# 用展示精度下的数字相减，让玩家可直接核算表内差额。
+		var change := snappedf(snappedf(b, 0.01) - snappedf(a, 0.01), 0.01)
 		var accent := MUTED if is_zero_approx(change) else (TEAL if change * metrics[i][2] > 0 else RED)
 		rule(1336, y, 2318)
-		label(metrics[i][1], r(1337, y, 310, 67), 25)
+		face(metrics[i][1], r(1337, y, 310, 56), 26, INK, false)
 		for j in 3:
 			var value: float = [a,b,change][j]
 			var text := ("+" if value > 0 and j == 2 else "") + ("%.*f" % [metrics[i][3], value])
-			right(text, r(1660 + j * 222, y, 195, 67), 26, accent if j == 2 else INK)
-	body(Loc.t("每次候车单独计时，含期末未上车的等待。净收益为票款减去按时分摊的维护费，不含补贴。", "Mean waiting includes unfinished queues. Net income is fares less prorated maintenance, excluding grants."),
-		r(1338, 918, 979, 81), 22)
-	button("apply", r(1337, 1021, 978, 101), Loc.t("仅应用 B 的排班", "Apply B schedule only"), true, 29, INK)
+			trailing(text, r(1660 + j * 222, y, 195, 56), 27, accent if j == 2 else INK, j == 2)
+	tool_button("why", r(1329, 1014, 298, 111), "info", Loc.t("试跑说明", "Details"), false, 29)
+	if edited > 0:
+		action_button("apply", r(1652, 1014, 666, 111), Loc.t("应用 B 排班", "Apply schedule B"), false, 34)
+	else:
+		action_button("tab000", r(1652, 1014, 666, 111), Loc.t("编辑 B 排班", "Edit schedule B"), false, 34)
+
+
+func _trial_graph() -> void:
+	var seconds := float(trial.elapsed_ticks) / 60.0
+	var a := int(trial.results[0].delivered)
+	var b := int(trial.results[1].delivered)
+	var delta := b - a
+	var noun := Loc.t("送达相同", "Same delivered") if delta == 0 else (Loc.t("多送达", "more") if delta > 0 else Loc.t("少送达", "fewer"))
+	var stamp := "%.1f" % seconds if trial.stopped >= 0 else str(roundi(seconds))
+	var caption := Loc.t("%s 秒内%s", "%s s  /  %s") % [stamp, noun]
+	fill(r(1336, 321, 983, 206), INK, 20)
+	face(caption, r(1372, 344, 376, 59), 30, LIGHT, false)
+	face(Loc.t("%d 人", "%d riders") % absi(delta), r(1369, 399, 370, 105), 66, Style.RED_LIGHT if delta < 0 else BRIGHT)
+	var t := scene_progress("result/%s" % trial.get_instance_id(), 0.32)
+	for j in 2:
+		var count := a if j == 0 else b
+		var y := 347 + 77*j
+		var tint := WHITE if j == 0 else BRIGHT
+		mid("A" if j == 0 else "B", r(1761, y, 54, 70), 32, tint)
+		var wide := 307.0 * count / maxi(1, maxi(a, b))
+		fill(r(1838, y+20, 307, 30), DEEP, 6)
+		if wide > 0:
+			h.draw_rect(r(1838, y+20, wide * (1.0 - pow(1.0-t, 3)), 30), tint)
+		trailing(str(count), r(2150, y, 133, 70), 34, tint, true)

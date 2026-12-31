@@ -14,42 +14,71 @@ const REASONS := {
 }
 
 
-static func load_maps() -> Array[Dictionary]:
+const Store := preload("res://data/local_store.gd")
+const FILE_LIMIT := 32 * 1024 * 1024
+
+
+static func _catalog(path := PATH) -> Dictionary:
+	if not FileAccess.file_exists(path) and not FileAccess.file_exists(path+".bak"):
+		return {"maps":[]}
+	return Store.load_dict(path, FILE_LIMIT)
+
+
+static func load_maps(path := PATH) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
-	if not FileAccess.file_exists(PATH):
-		return result
-	var file := FileAccess.open(PATH, FileAccess.READ)
-	if file == null:
-		return result
-	var parsed: Variant = JSON.parse_string(file.get_as_text())
-	file.close()
-	if not (parsed is Dictionary):
-		return result
-	var data: Dictionary = parsed
-	var list: Variant = data.get("maps", [])
+	var list: Variant = _catalog(path).get("maps", [])
 	if list is Array:
 		for raw in list:
-			if raw is Dictionary:
-				var map: Dictionary = raw
-				if _valid_map(map):
-					result.append(map)
+			if raw is Dictionary and _valid_map(raw):
+				result.append(raw)
 	return result
 
 
-static func save_maps(maps: Array) -> bool:
-	var file := FileAccess.open(PATH, FileAccess.WRITE)
-	if file == null:
+## 不清理未识别的旧条目，也不降级写入新版目录。
+static func _writable(path := PATH) -> bool:
+	var source := _catalog(path)
+	var list: Variant = source.get("maps")
+	if not list is Array or source.get("version",1) not in [1,2,1.0,2.0]:
 		return false
-	file.store_string(JSON.stringify({"version": 2, "maps": maps}))
-	file.close()
+	for raw in list:
+		if not raw is Dictionary or not _valid_map(raw):
+			return false
 	return true
 
 
-## 保存一张图；同 id 覆盖，否则追加。返回保存后的列表。
-static func save_map(map: Dictionary) -> bool:
+static func save_maps(maps: Array, path := PATH) -> bool:
+	if maps.size() > MAX_MAPS or not _writable(path):
+		return false
+	for map in maps:
+		if not map is Dictionary or not _valid_map(map):
+			return false
+	return Store.write(path, JSON.stringify({"version":2,"maps":maps}), FILE_LIMIT)
+
+
+## 正常保存可以更新正在编辑的地图。导入只会创建副本。
+static func import_copy(source: Dictionary, path := PATH) -> bool:
+	if not _valid_map(source):
+		return false
+	var maps := load_maps(path)
+	if maps.size() >= MAX_MAPS:
+		return false
+	var used := {}
+	for old in maps:
+		used[old.id] = true
+	var map := source.duplicate(true)
+	var serial := Time.get_ticks_usec()
+	map.id = "custom_%d" % serial
+	while used.has(map.id):
+		serial += 1
+		map.id = "custom_%d" % serial
+	maps.append(map)
+	return save_maps(maps,path)
+
+
+static func save_map(map: Dictionary, path := PATH) -> bool:
 	if not _valid_map(map):
 		return false
-	var maps := load_maps()
+	var maps := load_maps(path)
 	var found := false
 	for i in maps.size():
 		if String(maps[i].get("id", "")) == String(map.get("id", "")):
@@ -58,9 +87,7 @@ static func save_map(map: Dictionary) -> bool:
 			break
 	if not found:
 		maps.append(map)
-	while maps.size() > MAX_MAPS:
-		maps.remove_at(0)
-	return save_maps(maps)
+	return save_maps(maps,path)
 
 
 static func delete_map(map_id: String) -> bool:
@@ -162,7 +189,7 @@ static func share_code(map: Dictionary) -> String:
 
 static func decode_share(code: String) -> Dictionary:
 	var cleaned := code.strip_edges()
-	if cleaned.is_empty() or cleaned.length() % 4 != 0:
+	if cleaned.is_empty() or cleaned.length() > FILE_LIMIT or cleaned.length() % 4 != 0:
 		return {}
 	var valid := RegEx.new()
 	valid.compile("^[A-Za-z0-9+/]+={0,2}$")

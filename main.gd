@@ -31,6 +31,7 @@ var fx_layer: FxLayer = null
 var editor: LineEditor = null
 var heat_layer := preload("res://view/flow_heat.gd").new()
 var hud: Hud = null
+var account := preload("res://ui/account_panel.gd").new()
 var camera: Camera2D = null
 var _shot_path := ""
 var _shot_delay := 0.45
@@ -46,7 +47,6 @@ var _city_arg := ""
 var _open_arg := ""
 var _name_edit_arg := false
 var _cloud_post_test := false
-var _leaderboard_kind := ""
 ## 结束演出：先把镜头拉近到爆仓车站，再显示结算面板
 var _ending_focus := false
 var _ending_timer := 0.0
@@ -78,6 +78,7 @@ var _shop_resume_after_close := false
 const Gestures := preload("res://input/map_gestures.gd")
 var gestures := Gestures.new()
 var _emulation := true
+var _closing := false
 
 
 func _exit_tree() -> void:
@@ -99,6 +100,7 @@ func _ready() -> void:
 	_build_world()
 	_build_ui()
 	get_viewport().size_changed.connect(_viewport_changed)
+	get_window().close_requested.connect(_prepare_close)
 	if _menu_mode:
 		if not Game.draft_before_resume.is_empty():
 			Game.design = Game.draft_before_resume
@@ -118,7 +120,7 @@ func _ready() -> void:
 			campaign.select_city()
 		if Game.menu_page == "workshop":
 			_open_workshop()
-		hud.departures.puzzle_page = Game.puzzle_page
+		hud.departures.select_puzzle(Game.puzzle_index)
 		Game.menu_page = ""
 		hud.departures.reload_slots()
 		_unlock_puzzles()
@@ -147,7 +149,7 @@ func _ready() -> void:
 			"settings": _open_settings()
 			"guide": hud.handbook.open()
 			"news": hud.handbook.open(hud.handbook.NEWS)
-			"puzzles", "cities", "resume": hud.departures.page = _open_arg
+			"puzzles", "cities", "resume", "honors", "setup", "more": hud.departures.page = _open_arg
 	else:
 		_start_session()
 		if is_inside_tree() and not Game.is_tutorial():
@@ -177,12 +179,11 @@ func _process(delta: float) -> void:
 		hud.endless_mode = Game.is_endless()
 		hud.development_mode = Game.is_development()
 		hud.coins = 0 if simulation == null else simulation.coins
-		hud.shop_purchase_counts = {} if simulation == null else simulation.shop_purchases.duplicate()
 		hud.week = 1 if simulation == null else simulation.week_index
 		if not hud.game_over:
 			hud.best_score = _best_for_mode()
 		hud.clock_hours = 7.0 if simulation == null else simulation.hour_of_day()
-		hud.is_night = false if simulation == null else simulation.is_night()
+		hud.is_night = hud.controls.lighting == 2 or hud.controls.lighting == 0 and simulation != null and simulation.is_night()
 		hud.weekday = "" if simulation == null else simulation.weekday_name()
 		hud.stock_counts = {
 			"train": 0 if simulation == null else simulation.inventory_trains,
@@ -247,7 +248,14 @@ func _process(delta: float) -> void:
 			map_view.old_city_peak = simulation.peak_direction() \
 				if simulation != null and level.city_id == "london" and not hud.mode_menu else 0
 			var strength := 0.0 if simulation == null else Simulation.night_strength(simulation.hour_of_day())
+			if hud.controls.lighting != 0:
+				strength = 1.0 if hud.controls.lighting == 2 else 0.0
 			map_view.set_night_strength(strength)
+			river_dash_layer.set_night_strength(strength)
+			line_layer.set_night_strength(strength)
+			station_layer.reduce_motion = hud.reduce_motion
+			fx_layer.reduce_motion = hud.reduce_motion
+			line_layer.reduce_motion = hud.reduce_motion
 			passenger_layer.set_night_strength(strength)
 		if hud.settings_menu:
 			_sync_settings_values()
@@ -272,15 +280,17 @@ func _process(delta: float) -> void:
 	if _tutorial != null and _tutorial.active:
 		_tutorial.update()
 	if camera != null and simulation != null:
+		var screen := get_viewport_rect().size
+		map_view.label_area = hud.controls.map_area(screen)
 		if _ending_focus:
 			_ending_timer += delta
-			var focus_pos := _ending_station.pos if _ending_station != null else camera.position
+			var focus_pos := _ending_station.pos if _ending_station != null and not hud.reduce_motion else camera.position
 			camera.position = camera.position.lerp(focus_pos, clampf(delta * 5.0, 0.0, 1.0))
-			var cinematic_zoom := lerpf(camera.zoom.x, 3.1, clampf(delta * 3.2, 0.0, 1.0))
+			var cinematic_zoom := lerpf(camera.zoom.x, camera.zoom.x if hud.reduce_motion else 3.1, clampf(delta * 3.2, 0.0, 1.0))
 			camera.zoom = Vector2(cinematic_zoom, cinematic_zoom)
 			simulation.current_camera_zoom = cinematic_zoom
 			simulation.screen_size = get_viewport_rect().size
-			if not _ending_overlay_shown and _ending_timer >= 0.9:
+			if not _ending_overlay_shown and (_ending_timer >= 0.9 or hud.reduce_motion):
 				_ending_overlay_shown = true
 				if hud != null:
 					hud.show_game_over(_ending_score, _ending_best, _ending_can_restart)
@@ -290,9 +300,11 @@ func _process(delta: float) -> void:
 			var target_zoom := natural if editor != null and editor.is_busy() else simulation.framed_zoom_target()
 			var rate := 3.2 if target_zoom < simulation.camera_zoom_target() else 0.9
 			var next_zoom := lerpf(natural, target_zoom, clampf(delta * rate, 0.0, 1.0))
-			if not Game.is_tutorial():
-				gestures.follow(camera, network, get_viewport_rect().size, next_zoom, editor.is_busy(), delta)
+			if not Game.is_tutorial() or screen.y > screen.x * 0.94:
+				gestures.follow(camera, network, screen, next_zoom, editor.is_busy() or hud.room.active,
+					delta, map_view.label_area, hud.reduce_motion)
 			else:
+				camera.position = level.world_size * 0.5
 				camera.zoom = Vector2.ONE * next_zoom
 			hud.controls.manual = gestures.manual
 			hud.controls.bend_mode = editor.touch_bends
@@ -308,6 +320,12 @@ func _process(delta: float) -> void:
 		train_layer.focus_id = line_layer.focus_id
 		bridge_layer.focus_id = line_layer.focus_id
 		hud.controls.highlight_id = line_layer.focus_id
+		var pixel_scale := get_viewport().get_screen_transform().get_scale().x * camera.zoom.x
+		var compact := (network.stations.size() >= 22 and camera.zoom.x < 1.46) or (pixel_scale < 0.36 and network.stations.size() >= 7)
+		station_layer.radius_factor = snappedf(1.0 + 0.25 * (1.0 - smoothstep(0.19,0.65,pixel_scale)), 0.04)
+		editor.compact_riders = compact
+		editor.inspected_id = hud.controls.inspected_id
+		passenger_layer.set_detail(compact, hud.controls.inspected_id)
 		line_layer.stroke_width = LineLayer.width_for_zoom(camera.zoom.x)
 		legacy_line_layer.stroke_width = line_layer.stroke_width
 
@@ -364,88 +382,28 @@ func _open_map_editor() -> void:
 
 
 func _open_daily_leaderboard() -> void:
-	if hud == null:
-		return
-	_leaderboard_kind = "daily"
-	if not Cloud.is_remote():
-		# 包括未署名、关闭上传的本机成绩。旧云缓存可能仍含开发版的演示数据。
-		var lines: Array[String] = []
-		for date in Cloud.recent_dates(7):
-			var best := Save.daily_best(date)
-			var value := Loc.t("未挑战", "Not played")
-			if best > 0 or Save.daily_attempt_used(date):
-				value = Loc.t("送达 %d 人", "%d delivered") % best
-			lines.append("%s     %s" % [date, value])
-		hud.show_leaderboard(Loc.t("每日挑战记录", "Daily results"),
-			Loc.t("最近 7 天 · 每天 1 次 · 本机记录", "Last 7 days · one run per day · on this device"), lines)
-		return
-	hud.show_leaderboard(Loc.t("每日挑战排行榜", "Daily Challenge Leaderboard"),
-		Loc.t("最近 7 天 · 每名玩家每天只有 1 次机会 · %s",
-			"Last 7 days · one attempt per player per day · %s") % Cloud.remote_status(),
-		Cloud.recent_daily_lines(7, 3))
+	hud.records.open("daily")
 
 
 func _open_map_leaderboard() -> void:
-	if hud == null:
-		return
-	_leaderboard_kind = "rank"
-	var city: CityMap = null
-	if not hud.menu_cities.is_empty():
-		city = hud.menu_cities[clampi(hud.city_index, 0, hud.menu_cities.size() - 1)]
-	var city_id := "paper"
-	var city_name := "纸城"
-	if city != null:
-		city_id = city.id
-		city_name = city.display_name()
-	var categories: Array[Dictionary] = []
-	var selected := 0
-	var configs := RunConfig.leaderboard_configs()
-	for i in configs.size():
-		var config: RunConfig = configs[i]
-		var lines: Array[String] = []
-		var entries: Array[Dictionary] = []
-		if Cloud.is_remote():
-			entries = Cloud.best_leaderboard(config.key(), city_id, 3)
-			if entries.is_empty():
-				lines.append(Loc.t("  暂无云榜成绩", "  No scores uploaded yet"))
-		for j in entries.size():
-			var entry: Dictionary = entries[j]
-			lines.append("  %d. %s   %d" % [j + 1, String(entry.get("name", "?")),
-				int(entry.get("score", 0))])
-		var personal := 0
-		if Save != null:
-			personal = Save.map_best(config.key(), city_id)
-		lines.append(Loc.t("  你的最高   %d", "  Your best   %d") % personal)
-		categories.append({
-			"title": config.title(),
-			"metric": config.metric_label(),
-			"lines": lines,
-		})
-		if config.key() == hud.menu_config.key():
-			selected = i
-	hud.show_rank_leaderboard(
-		Loc.t("地图排行榜 · %s", "Map Leaderboard · %s") % city_name,
-		Loc.t("按三项配置分类 · %s", "Grouped by build · %s") % Cloud.remote_status(),
-		categories, selected)
+	hud.records.open("city")
 
 
 func _open_map_hall() -> void:
-	if hud == null:
-		return
-	hud.show_map_hall(Cloud.maps(20))
+	hud.records.open("hall")
 
 
 func _on_cloud_updated() -> void:
-	if hud == null:
-		return
-	if hud.leaderboard_open:
-		match _leaderboard_kind:
-			"daily":
-				_open_daily_leaderboard()
-			"rank":
-				_open_map_leaderboard()
-	if hud.map_hall_open:
-		hud.show_map_hall(Cloud.maps(20))
+	if hud != null:
+		hud.records.refresh()
+
+
+func _daily_entry() -> void:
+	if Save.get_setting("submit_scores",true) and Save.needs_player_name() and not Save.daily_attempt_used(GameMode.today()):
+		_daily_name_pending = true
+		hud.show_name_editor("",true)
+	else:
+		_choose_config(RunConfig.daily())
 
 
 func _close_line_dialog() -> void:
@@ -473,20 +431,20 @@ func _cancel_line_by_id(line_id: int) -> void:
 	Audio.play("click")
 
 
-func _download_hall_map(index: int) -> void:
-	if hud == null or index < 0 or index >= hud.map_hall_entries.size():
+func _download_hall_map() -> void:
+	var hall = hud.records
+	if hall.mode != "hall" or hall.hall_index >= hall.maps.size():
 		return
-	var entry: Dictionary = hud.map_hall_entries[index]
-	var map := Cloud.download_map(String(entry.get("id", "")))
-	if map.is_empty():
-		hud.show_toast(Loc.t("无法导入地图", "Could not import map"))
+	var entry: Dictionary = hall.maps[hall.hall_index]
+	if not CustomMapStore.import_copy(entry):
+		hall.fail_import()
 		return
-	if CustomMapStore.save_map(map):
-		CityMaps.reload()
-		hud.menu_cities = CityMaps.all()
-		hud.hide_map_hall()
-		hud.show_toast(Loc.t("已导入地图  %s" % String(map.get("name_zh", "?")),
-			"Imported  %s" % String(map.get("name_en", "?"))))
+	# 只有本机写入成功，才更新大厅的下载计数。
+	Cloud.download_map(String(entry.get("id", "")))
+	CityMaps.reload()
+	hud.menu_cities = CityMaps.all()
+	hall.close()
+	hud.show_toast(Loc.t("已导入地图  %s", "Imported  %s") % hall._title(entry))
 
 
 func _choose_mode(kind: int) -> void:
@@ -553,8 +511,8 @@ func _check_achievements(flush := false) -> void:
 			break
 	var earned := Milestones.merge(best, values)
 	if not earned.is_empty() and not flush:
-		var names := _medal_names(earned, best)
-		hud.show_toast(Loc.t("达成  ·  ", "Earned  ·  ") + "  /  ".join(names))
+		for key in earned:
+			hud.controls.queue_honor(Milestones.title(key), Milestones.rank_for(key,best[key]))
 	if stats.dirty and (flush or not earned.is_empty()):
 		stats.dirty = not Save.save_profile()
 
@@ -595,6 +553,11 @@ func _restart(same_seed := false) -> void:
 
 
 func _cancel_unfinished_edit() -> void:
+	if is_instance_valid(hud):
+		if hud.departures.studio != null:
+			hud.departures.studio.dragging = -1
+		hud.blueprints._drag = false
+		hud.handbook._dragging = false
 	if is_instance_valid(editor) and editor.is_busy():
 		editor.cancel_gesture()
 		if simulation != null:
@@ -610,7 +573,7 @@ func _back_to_menu(already_saved := false) -> void:
 	if Game.community_id != "":
 		Game.menu_page = "community"
 	if Game.is_puzzle():
-		Game.puzzle_page = maxi(0, DispatchPuzzles.IDS.find(Game.config.puzzle_id())) / 6
+		Game.puzzle_index = maxi(0, DispatchPuzzles.IDS.find(Game.config.puzzle_id()))
 	Game.pending_config = null
 	Game.pending_mode = -1
 	get_tree().reload_current_scene()
@@ -694,11 +657,25 @@ func _notification(what: int) -> void:
 			hud.show_toast(Loc.t("已暂停，按播放继续。", "Paused. Press Play to resume."))
 		gestures.cancel()
 		_cancel_unfinished_edit()
-	if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_PAUSED]:
-		_cancel_unfinished_edit()
-		_check_achievements(true)
-		if _can_save():
-			_save_game("auto")
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_prepare_close()
+	elif what == NOTIFICATION_APPLICATION_PAUSED and not _closing:
+		_save_on_suspend()
+
+
+func _prepare_close() -> void:
+	# 系统通知和主窗口信号可能同时抵达，同一次关闭只推进一代自动存档。
+	if _closing:
+		return
+	_closing = true
+	_save_on_suspend()
+
+
+func _save_on_suspend() -> void:
+	_cancel_unfinished_edit()
+	_check_achievements(true)
+	if _can_save():
+		_save_game("auto")
 
 
 # ---------------------------------------------------------------------------
@@ -716,8 +693,27 @@ func _open_atlas() -> void:
 	hud.atlas.open(hud.game_over)
 
 
+func _open_account() -> void:
+	gestures.cancel()
+	_cancel_unfinished_edit()
+	account.open()
+
+
 func _input(event: InputEvent) -> void:
 	if hud == null:
+		return
+	if account.visible:
+		account.handle(event)
+		return
+	if hud.startup_intro_active and event is InputEventJoypadButton and event.pressed:
+		hud.skip_startup_intro()
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventMouseButton and event.pressed and event.device == Gestures.TOUCH and not _ending_focus:
+		event.position = hud.touch_button(event.position,Gestures.units_per_dp(get_viewport()))
+		event.global_position = event.position
+	if not _ending_focus and hud.navigation.handle(event,hud.active_panel()):
+		get_viewport().set_input_as_handled()
 		return
 	var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
 	if touch:
@@ -725,6 +721,10 @@ func _input(event: InputEvent) -> void:
 		hud.touch_active = true
 		editor.touch_mode = true
 		get_viewport().set_input_as_handled()
+		if event is InputEventScreenTouch and event.canceled:
+			_cancel_unfinished_edit()
+			gestures.cancel()
+			return
 	var can_navigate := simulation != null and not _ending_focus and not hud.mode_menu and not hud.game_over \
 		and not hud.settings_menu and not hud.week_modal and not hud.tutorial_active and not hud.shop_open \
 		and not hud.reports.active and not hud.atlas.active and not hud.blueprints.active and not hud.room.active and not hud.campaign.active and not hud.community.active and hud.line_cancel_id < 0
@@ -740,7 +740,7 @@ func _input(event: InputEvent) -> void:
 		if not touch and is_inside_tree():
 			get_viewport().set_input_as_handled()
 		return
-	if event is InputEventMouseButton:
+	if event is InputEventMouseButton or (event is InputEventMouseMotion and not editor.is_busy()):
 		editor.touch_mode = event.device == Gestures.TOUCH
 	if hud.handbook.active:
 		get_viewport().set_input_as_handled()
@@ -804,6 +804,19 @@ func _input(event: InputEvent) -> void:
 					_choose_config(RunConfig.daily())
 		return
 	if hud.tutorial_active and not hud.settings_menu and not hud.week_modal:
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.keycode == KEY_ESCAPE:
+				get_viewport().set_input_as_handled()
+				_finish_tutorial_to_menu()
+				return
+			if hud.tutorial_complete:
+				var action := hud.dialogs.nav_key(event)
+				get_viewport().set_input_as_handled()
+				if action == "menu":
+					_finish_tutorial_to_menu()
+				elif action == "start" or (action == "" and event.keycode in [KEY_ENTER, KEY_KP_ENTER]):
+					_start_after_tutorial()
+				return
 		if event is InputEventMouseButton and event.pressed \
 				and event.button_index == MOUSE_BUTTON_LEFT:
 			var tutorial_pos: Vector2 = (event as InputEventMouseButton).position
@@ -844,17 +857,64 @@ func _input(event: InputEvent) -> void:
 			editor.cycle_strategy(-1 if (wheel and event.button_index == MOUSE_BUTTON_WHEEL_UP) or (tab and event.shift_pressed) else 1)
 			get_viewport().set_input_as_handled()
 			return
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE \
+			and hud.controls.inspected_id >= 0 and not editor.is_busy():
+		hud.controls.select_station(-1)
+		get_viewport().set_input_as_handled()
+		return
 	if level.sandbox and not editor.is_busy() and _sandbox_input(event):
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		# HUD 在 CanvasLayer 里，必须用屏幕坐标命中；世界拖拽才用世界坐标
 		var pos: Vector2 = (event as InputEventMouseButton).position
-		var ghost_ui := hud.ui_ghost_at(pos)
-		var action := "" if ghost_ui else hud.controls.hit(pos)
-		if action in ["zoom_reset", "undo", "redo", "bends", "unfocus", "atlas", "reports", "heatmap", "dismiss", "dispatch", "line_page", "bridges", "tunnels", "blueprint", "watch", "unpin", "campaign", "timetable"]:
+		if hud.receipt_week > 0 and hud.toast_left > 0.0 and hud.receipt_rect.has_point(pos) and not editor.is_busy():
+			_open_reports()
+			if hud.reports.active:
+				hud.reports.tab = 2
+				for i in simulation.ops.history.size():
+					if simulation.ops.history[i].number == hud.receipt_week:
+						hud.reports.history_index = i+1
+						break
+				hud.toast_left = 0.0
+				hud.receipt_rect = Rect2()
+			get_viewport().set_input_as_handled()
+			return
+		var action := hud.controls.hit(pos)
+		if action.begins_with("group/"):
+			_open_reports(true)
+			hud.reports.group_index = int(action.get_slice("/", 1))
+			Audio.play("click")
+			get_viewport().set_input_as_handled()
+			return
+		if action.begins_with("locate/"):
+			hud.controls.select_station(int(action.get_slice("/", 1)))
+			action = "locate"
+		if action.begins_with("inspect/"):
+			hud.controls.select_station(int(action.get_slice("/", 1)))
+			Audio.play("click")
+			get_viewport().set_input_as_handled()
+			return
+		if action in ["leave", "light", "room", "locate", "station_line", "close_station", "zoom_reset", "undo", "redo", "bends", "unfocus", "atlas", "reports", "heatmap", "dismiss", "dispatch", "line_page", "bridges", "tunnels", "blueprint", "watch", "unpin", "campaign", "timetable"]:
 			get_viewport().set_input_as_handled()
 			match action:
+				"leave": _request_exit()
+				"light":
+					hud.controls.lighting = (hud.controls.lighting + 1) % 3
+					hud.show_toast([Loc.t("光照跟随时钟", "Lighting follows the clock"),
+						Loc.t("固定日景", "Day view"), Loc.t("固定夜景", "Night view")][hud.controls.lighting])
+				"locate":
+					var selected: Station = hud.controls.inspected()
+					if selected != null:
+						var size := get_viewport_rect().size
+						gestures.locate(camera, size, level.world_size, selected.pos, hud.controls.map_area(size))
+				"room": _open_room()
+				"close_station": hud.controls.select_station(-1)
+				"station_line":
+					var station: Station = hud.controls.inspected()
+					if station != null and not station.line_ids.is_empty():
+						editor.focus_id = station.line_ids[0]
+					hud.controls.select_station(-1)
 				"campaign": campaign.show()
 				"timetable": _open_reports(true)
 				"zoom_reset": gestures.reset(camera, level.world_size, simulation.current_camera_zoom)
@@ -873,14 +933,14 @@ func _input(event: InputEvent) -> void:
 				"unpin": hud.controls.watch.set_rider(null)
 			Audio.play("click")
 			return
-		# 发展模式左下角商店入口
-		if hud.development_mode and not ghost_ui and hud.shop_button_at(pos):
+		# 发展模式商店入口
+		if hud.development_mode and hud.shop_button_at(pos):
 			_open_shop()
 			Audio.play("click")
 			get_viewport().set_input_as_handled()
 			return
 		# 左上角线路颜色条：点开"取消整条线路"的叉按钮
-		var chip_line_id := -1 if ghost_ui else hud.line_chip_at(pos)
+		var chip_line_id := hud.line_chip_at(pos)
 		if chip_line_id >= 0:
 			_line_resume = not Game.paused
 			Game.paused = true
@@ -889,8 +949,8 @@ func _input(event: InputEvent) -> void:
 			Audio.play("click")
 			get_viewport().set_input_as_handled()
 			return
-		# 左上角库存图标：拖到地图上放资源
-		var stock := "" if ghost_ui else hud.stock_icon_at(pos)
+		# 底栏库存可以拖放到地图
+		var stock := hud.stock_icon_at(pos)
 		if stock != "" and simulation != null:
 			var count := 0
 			match stock:
@@ -904,22 +964,28 @@ func _input(event: InputEvent) -> void:
 				hud.show_toast(Loc.t("库存不足，可在商店补充", "Out of stock. Visit the shop.") if Game.is_development() else Loc.t("这项资源已用完", "Out of stock"))
 			get_viewport().set_input_as_handled()
 			return
-		var speed := 0 if ghost_ui else hud.speed_button_at(pos)
+		var speed := hud.speed_button_at(pos)
 		if speed > 0:
 			Game.speed = float(speed)
 			Audio.play("click")
 			get_viewport().set_input_as_handled()
 			return
-		if not ghost_ui and hud.settings_button_at(pos):
+		if hud.settings_button_at(pos):
 			_open_settings()
 			Audio.play("click")
 			get_viewport().set_input_as_handled()
 			return
-		if not ghost_ui and hud.pause_button_at(pos):
+		if hud.pause_button_at(pos):
 			Game.paused = not Game.paused
 			hud.paused = Game.paused
 			Audio.play("click")
 			get_viewport().set_input_as_handled()
+			return
+		if hud.controls.on_bar(pos, get_viewport_rect().size):
+			get_viewport().set_input_as_handled()
+			return
+		if hud.controls.inspected_id >= 0:
+			hud.controls.select_station(-1)
 
 
 func _sandbox_input(event: InputEvent) -> bool:
@@ -944,7 +1010,7 @@ func _sandbox_input(event: InputEvent) -> bool:
 	if action.begins_with("build_"):
 		ui.build_shape = int(action.trim_prefix("build_"))
 		return true
-	if action != "" or hud.stock_icon_at(event.position) != "" or hud.line_chip_at(event.position) >= 0:
+	if ui.on_bar(event.position, get_viewport_rect().size) or action != "" or hud.stock_icon_at(event.position) != "" or hud.line_chip_at(event.position) >= 0:
 		ui.placing = false
 		return false
 	var pt: Vector2 = (get_canvas_transform().affine_inverse() * event.position).round()
@@ -960,6 +1026,9 @@ func _sandbox_input(event: InputEvent) -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if account.visible:
+		get_viewport().set_input_as_handled()
+		return
 	if hud != null and hud.community.active:
 		return
 	if hud != null and hud.name_edit_open:
@@ -993,35 +1062,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		_open_shop()
 		get_viewport().set_input_as_handled()
 		return
-	if hud != null and hud.leaderboard_open:
-		var back := false
-		if event is InputEventKey and event.pressed and not event.echo \
-				and event.keycode == KEY_ESCAPE:
-			back = true
-		elif event is InputEventMouseButton and event.pressed \
-				and event.button_index == MOUSE_BUTTON_LEFT:
-			var pos: Vector2 = (event as InputEventMouseButton).position
-			var category := hud.leaderboard_category_at(pos)
-			if category >= 0:
-				hud.select_leaderboard_category(category)
-				return
-			back = hud.leaderboard_back_at(pos)
-		if back:
-			hud.hide_leaderboard()
-		return
-	if hud != null and hud.map_hall_open:
-		if event is InputEventKey and event.pressed and not event.echo \
-				and event.keycode == KEY_ESCAPE:
-			hud.hide_map_hall()
-			return
-		if event is InputEventMouseButton and event.pressed \
-				and event.button_index == MOUSE_BUTTON_LEFT:
-			var pos: Vector2 = (event as InputEventMouseButton).position
-			var row := hud.map_hall_row_at(pos)
-			if row >= 0:
-				_download_hall_map(row)
-			elif hud.map_hall_back_at(pos):
-				hud.hide_map_hall()
+	if hud != null and hud.records.mode != "":
+		get_viewport().set_input_as_handled()
+		match hud.records.input(event):
+			"import": _download_hall_map()
+			"daily": _daily_entry()
 		return
 	if hud != null and hud.settings_menu:
 		_handle_settings_input(event)
@@ -1035,18 +1080,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	if hud != null and hud.game_over:
 		var action := ""
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			hud.dialogs.focus_key = ""
 			action = hud.dialogs.hit(event.position)
 		elif event is InputEventKey and event.pressed and not event.echo:
+			action = hud.dialogs.nav_key(event)
+			if action == "@focus":
+				return
 			match event.keycode:
 				KEY_G: action = "atlas"
-				KEY_R: action = "retry"
+				KEY_R:
+					if hud.dialogs.hits.has("retry"):
+						action = "retry"
 				KEY_B:
 					if hud.dialogs.hits.has("reuse"):
 						action = "reuse"
 				KEY_M, KEY_ESCAPE: action = "menu"
 				KEY_ENTER, KEY_KP_ENTER:
-					if hud.dialogs.hits.has("next"):
+					if action.is_empty() and hud.dialogs.hits.has("next"):
 						action = "next"
+		if hud.dialogs.review_action(action):
+			return
 		match action:
 			"atlas": _open_atlas()
 			"share_puzzle": hud.community.certify(Game.design)
@@ -1058,6 +1111,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			"next":
 				var index := DispatchPuzzles.IDS.find(Game.config.puzzle_id()) + 1
 				if index < DispatchPuzzles.IDS.size():
+					Game.puzzle_target = 0
 					_choose_config(RunConfig.from_key("puzzle_" + DispatchPuzzles.IDS[index]))
 		return
 	if _ending_focus or not (event is InputEventKey):
@@ -1099,9 +1153,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_3:
 			Game.speed = 3.0
 		KEY_R:
-			_restart()
+			_request_exit(true)
 		KEY_M:
-			_back_to_menu()
+			_request_exit()
 
 
 func _community_input(event: InputEvent) -> void:
@@ -1117,10 +1171,12 @@ func _community_input(event: InputEvent) -> void:
 		"create":
 			_open_workshop(true)
 		"edit":
-			Game.design = panel.current.design.duplicate(true)
 			panel.active = false
-			hud.departures.studio = null
-			_open_workshop(true)
+			_open_workshop()
+			if hud.departures.studio.edit_copy(panel.current.design):
+				hud.show_toast(Loc.t("已打开副本，撤销可还原上一份草稿", "Copy opened. Undo restores your previous draft."))
+			else:
+				hud.show_toast(Loc.t("无法编辑，草稿未修改", "Cannot edit this copy. Draft intact."))
 		"puzzle":
 			Game.saved_draft = Game.design.duplicate(true)
 			Game.design = panel.current.design.duplicate(true)
@@ -1133,7 +1189,7 @@ func _community_input(event: InputEvent) -> void:
 
 
 func _open_workshop(for_puzzle := false) -> void:
-	hud.departures.page = "workshop"
+	hud.departures.switch_to("workshop")
 	if hud.departures.studio == null:
 		hud.departures.studio = preload("res://ui/workbench.gd").new(hud)
 	hud.departures.studio.open(hud.menu_cities[hud.city_index].id, for_puzzle)
@@ -1148,37 +1204,58 @@ func _handle_mode_menu_input(event: InputEvent) -> void:
 			_menu_action(action)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if hud.departures.page != "":
-			if event.keycode == KEY_ESCAPE:
-				action = "back"
-			elif hud.departures.page == "puzzles" and event.keycode in range(KEY_1, KEY_6 + 1):
-				var index: int = hud.departures.puzzle_page * 6 + event.keycode - KEY_1
+		var menu = hud.departures
+		var swap_records: bool = menu.page == "puzzles" and event.keycode == KEY_L and menu.has_old_records()
+		if not swap_records:
+			action = menu.nav_key(event)
+		if action == "@focus":
+			get_viewport().set_input_as_handled()
+			return
+		if action != "":
+			get_viewport().set_input_as_handled()
+			_menu_action(action)
+			return
+		if event.keycode == KEY_ESCAPE:
+			action = "settings" if menu.page == "" else "back"
+		elif menu.page == "puzzles":
+			if event.keycode in range(KEY_1, KEY_6 + 1):
+				var index: int = (menu.puzzle_index / 6) * 6 + event.keycode - KEY_1
 				if index < DispatchPuzzles.IDS.size():
 					action = DispatchPuzzles.IDS[index]
-			elif hud.departures.page == "puzzles" and event.keycode == KEY_TAB and hud.departures.has_old_records():
+			elif event.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+				action = DispatchPuzzles.IDS[menu.puzzle_index]
+			elif swap_records:
 				action = "toggle_records"
-			elif hud.departures.page == "puzzles" and event.keycode in [KEY_LEFT, KEY_RIGHT]:
+			elif event.keycode in [KEY_LEFT, KEY_RIGHT]:
+				menu.focus_key = ""
 				action = "puzzles_prev" if event.keycode == KEY_LEFT else "puzzles_next"
-		elif event.keycode in range(KEY_1, KEY_6 + 1):
-			action = "option_%d" % (event.keycode - KEY_1)
-		else:
+		elif menu.page == "honors" and event.keycode in [KEY_LEFT, KEY_RIGHT]:
+			action = "medal_prev" if event.keycode == KEY_LEFT else "medal_next"
+		elif menu.page in ["", "setup"]:
+			if event.keycode in range(KEY_1, KEY_6 + 1):
+				action = "option_%d" % (event.keycode - KEY_1)
+				if menu.page == "":
+					menu.switch_to("setup")
 			match event.keycode:
-				KEY_ENTER, KEY_KP_ENTER: action = "start"
+				KEY_ENTER, KEY_KP_ENTER: action = menu.ticket_action() if menu.page == "" else "start"
+				KEY_N: action = "new"
 				KEY_T: action = "tutorial"
 				KEY_F1: action = "guide"
 				KEY_E: action = "editor"
-				KEY_D: action = "daily_rank"
+				KEY_D: action = "daily"
 				KEY_H: action = "hall"
 				KEY_L: action = "map_rank"
-				KEY_LEFT: action = "prev"
-				KEY_RIGHT: action = "next"
+				KEY_LEFT, KEY_RIGHT:
+					if menu.page == "":
+						menu.switch_to("setup")
+					action = "prev" if event.keycode == KEY_LEFT else "next"
 				KEY_C: action = "campaign"
 				KEY_W: action = "community"
 				KEY_P: action = "puzzles"
 				KEY_F: action = "workshop"
 				KEY_A: action = "honors"
-				KEY_ESCAPE: action = "settings"
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		hud.departures.focus_key = ""
 		action = hud.departures.hit(event.position)
 	if action == "":
 		return
@@ -1190,28 +1267,32 @@ func _menu_action(action: String) -> void:
 	hud.departures.hits.clear()
 	if action not in ["prev", "next"]:
 		Audio.play("click")
+	if hud.departures.handle_book(action):
+		return
 	match action:
+		"account": _open_account()
 		"campaign": campaign.select_city()
 		"community": hud.community.open()
 		"guide": hud.handbook.open()
+		"news": hud.handbook.open(hud.handbook.NEWS)
 		"share_puzzle": hud.community.certify(Game.design)
-		"back": hud.departures.page = ""
+		"back": hud.departures.switch_to(hud.departures.back_page)
+		"new": hud.departures.switch_to("setup")
+		"more": hud.departures.switch_to("more")
 		"puzzles", "resume":
 			hud.departures.legacy_records = false
-			hud.departures.page = action
+			hud.departures.switch_to(action)
 		"toggle_records": hud.departures.legacy_records = not hud.departures.legacy_records
 		"workshop", "builder": _open_workshop(action == "builder")
 		"honors", "awards", "challenges":
-			hud.departures.page = "honors"
+			hud.departures.switch_to("honors")
 			hud.departures.city_goals = action == "challenges"
 		"sandbox", "puzzle_workshop": _choose_config(RunConfig.from_key(action))
 		"load_sandbox": _load_game("sandbox")
 		"load_auto", "load_manual": _load_game(action.trim_prefix("load_"))
 		"cities", "city_title", "choose_city":
-			hud.departures.page = "cities"
+			hud.departures.switch_to("cities")
 			hud.departures.city_page = hud.city_index / 12
-		"puzzles_prev", "puzzles_next":
-			hud.departures.puzzle_page = posmod(hud.departures.puzzle_page + (1 if action == "puzzles_next" else -1), ceili(DispatchPuzzles.IDS.size() / 6.0))
 		"cities_prev", "cities_next":
 			hud.departures.city_page = posmod(hud.departures.city_page + (1 if action == "cities_next" else -1), ceili(hud.menu_cities.size() / 12.0))
 		"prev": _cycle_city(-1)
@@ -1221,26 +1302,23 @@ func _menu_action(action: String) -> void:
 		"settings": _open_settings()
 		"editor": _open_map_editor()
 		"hall": _open_map_hall()
-		"daily_rank": _open_daily_leaderboard()
 		"map_rank": _open_map_leaderboard()
 		"tutorial": _choose_config(RunConfig.tutorial())
-		"daily":
-			if Save.get_setting("submit_scores", true) and Save.needs_player_name() and not Save.daily_attempt_used(GameMode.today()):
-				_daily_name_pending = true
-				hud.show_name_editor("", true)
-			else:
-				_choose_config(RunConfig.daily())
+		"daily": _open_daily_leaderboard()
 		_:
 			if action in DispatchPuzzles.IDS:
+				var i := DispatchPuzzles.IDS.find(action)
+				Game.puzzle_index = i
+				Game.puzzle_target = hud.departures.tier + 1 if i == hud.departures.puzzle_index else 0
 				_choose_config(RunConfig.from_key("puzzle_" + action))
 			elif action.begins_with("challenge_"):
 				hud.city_index = CityMaps.index_of(action.trim_prefix("challenge_"))
-				hud.departures.page = ""
+				hud.departures.switch_to("setup")
 				_refresh_mode_bests()
 				hud.show_toast(Loc.t("已选该城市，任选常规模式发车", "City selected. Start with any regular mode."))
 			elif action.begins_with("city_"):
 				hud.city_index = int(action.trim_prefix("city_"))
-				hud.departures.page = ""
+				hud.departures.switch_to("setup")
 			elif action.begins_with("option_"):
 				match int(action.trim_prefix("option_")):
 					0: hud.menu_config.base = "classic"
@@ -1261,9 +1339,16 @@ func _open_settings() -> void:
 	_settings_resume = not Game.paused
 	Game.paused = true
 	hud.show_settings()
+	hud.leave_saves = not hud.mode_menu and _can_save()
 	_sync_settings_values()
 	if editor != null:
 		editor.set_process_unhandled_input(false)
+
+
+func _inspect_station(id: int) -> void:
+	if hud.tutorial_active or hud.mode_menu or hud.game_over or hud.controls.placing or simulation.mission != null:
+		return
+	hud.controls.select_station(id)
 
 
 func _open_room(passenger: Passenger = null) -> void:
@@ -1271,7 +1356,12 @@ func _open_room(passenger: Passenger = null) -> void:
 		return
 	var running := not Game.paused
 	var selected := network.line_by_id(editor.focus_id)
-	var station := editor.hover_station
+	var station: Station = hud.controls.inspected() if passenger == null else null
+	if station != null and not station.line_ids.is_empty():
+		if selected == null or selected.id not in station.line_ids:
+			selected = network.line_by_id(station.line_ids[0])
+	elif station == null and passenger == null:
+		station = editor.hover_station
 	if hud.reports.active:
 		running = _reports_resume
 		selected = hud.reports.managed
@@ -1298,7 +1388,8 @@ func _open_reports(timetable := false) -> void:
 	_reports_resume = not Game.paused
 	Game.paused = true
 	hud.paused = true
-	hud.reports.open(simulation, editor.hover_station)
+	var chosen: Station = hud.controls.inspected()
+	hud.reports.open(simulation, chosen if chosen != null else editor.hover_station)
 	if timetable:
 		hud.reports.show_mission()
 	editor.set_process_unhandled_input(false)
@@ -1336,8 +1427,13 @@ func _handle_report_input(event: InputEvent) -> void:
 	match action:
 		"save": _save_game("manual")
 		"room": _open_room()
-		"close":
+		"close", "locate":
+			var stop: Station = hud.reports.selected
 			hud.reports.close()
+			if action == "locate" and stop != null:
+				hud.controls.select_station(stop.id)
+				var size := get_viewport_rect().size
+				gestures.locate(camera,size,level.world_size,stop.pos,hud.controls.map_area(size))
 			Game.paused = not _reports_resume
 			hud.paused = Game.paused
 			editor.set_process_unhandled_input(true)
@@ -1370,27 +1466,25 @@ func _close_shop() -> void:
 
 
 func _handle_shop_input(event: InputEvent) -> void:
-	if hud == null:
-		return
-	if event is InputEventKey and event.pressed and not event.echo \
-			and event.keycode in [KEY_ESCAPE, KEY_B]:
+	var action := ""
+	if event is InputEventKey and event.pressed and not event.echo:
+		action = "close" if event.keycode in [KEY_ESCAPE, KEY_B] else hud.dialogs.nav_key(event)
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		action = hud.dialogs.hit(event.position)
+	if action == "close":
 		_close_shop()
-		return
-	if event is InputEventMouseButton and event.pressed \
-			and event.button_index == MOUSE_BUTTON_LEFT:
-		var pos: Vector2 = (event as InputEventMouseButton).position
-		if hud.shop_close_at(pos):
-			_close_shop()
-			return
-		var item_id := hud.shop_item_at(pos)
-		if item_id != "":
-			if simulation != null and simulation.purchase(item_id):
-				hud.show_toast(Loc.t("购买成功", "Purchased"))
-				Audio.play("click")
-			else:
-				hud.show_toast(Loc.t("金币不足或已达上限",
-					"Not enough coins or at max"))
-			get_viewport().set_input_as_handled()
+	elif action.begins_with("buy_"):
+		var id := action.trim_prefix("buy_")
+		var item := ShopCatalog.get_item(id)
+		var price := simulation.shop_price(id)
+		if simulation.purchase(id):
+			hud.shop_feedback = Loc.t("%s  +1    支出 %d    下次售价 %d", "%s  +1    Paid %d    Next price %d") % [item.title, price, simulation.shop_price(id)]
+			Audio.play("stamp")
+		else:
+			var gap := price - simulation.coins + simulation.reserved_refund
+			hud.show_toast(Loc.t("还差 %d 金币", "Need %d more coins") % gap if gap > 0 else Loc.t("本局不可购买", "Unavailable this run"))
+	if not action.is_empty():
+		get_viewport().set_input_as_handled()
 
 
 func _close_settings() -> void:
@@ -1409,6 +1503,7 @@ func _sync_settings_values() -> void:
 	hud.settings_values = {
 		"master_volume": float(Save.get_setting("master_volume", 0.8)),
 		"music_volume": float(Save.get_setting("music_volume", 0.7)),
+		"sfx_volume": float(Save.get_setting("sfx_volume", 1.0)),
 		"fullscreen": bool(Save.get_setting("fullscreen", false)),
 		"language": String(Save.get_setting("language", "zh")),
 		"player_name": String(Save.get_setting("player_name", "玩家")),
@@ -1418,6 +1513,7 @@ func _sync_settings_values() -> void:
 		"accessible_colors": bool(Save.get_setting("accessible_colors", false)),
 		"station_remove_time": float(Save.get_setting("station_remove_time", 0.8)),
 		"font_step": int(Save.get_setting("font_step", 0)),
+		"reduce_motion": bool(Save.get_setting("reduce_motion", false)),
 		"autosave_interval": int(Save.get_setting("autosave_interval", 60)),
 		"pause_on_blur": bool(Save.get_setting("pause_on_blur", true)),
 		"submit_scores": bool(Save.get_setting("submit_scores", true)),
@@ -1442,98 +1538,138 @@ func _on_player_name_submitted(player_name: String) -> void:
 		_choose_config(RunConfig.daily())
 
 
-func _handle_settings_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		var action := hud.dialogs.hit(event.position)
-		if action == "page":
-			_flip_settings()
-			return
-		if action.is_empty() or not action.contains("_"):
-			return
-		var index := int(action.get_slice("_", 1))
-		hud.settings_index = index
-		if action.begins_with("row_"):
-			_activate_setting(index)
-		else:
-			_adjust_setting(index, -1 if action.begins_with("less_") else 1)
+func _request_exit(restart := false) -> void:
+	var from_settings := hud.settings_menu
+	if not from_settings:
+		_open_settings()
+	if restart and Game.config.is_campaign():
+		_close_settings()
+		_restart() # 战役本身会询问是否回到阶段起点。
 		return
-	if not (event is InputEventKey) or not event.pressed or event.echo:
-		return
-	var rows := hud.settings_row_count()
-	match event.keycode:
-		KEY_TAB: _flip_settings()
-		KEY_F1: hud.handbook.open()
-		KEY_UP:
-			hud.settings_index = (hud.settings_index - 1 + rows) % rows
-		KEY_DOWN:
-			hud.settings_index = (hud.settings_index + 1) % rows
-		KEY_LEFT:
-			_adjust_setting(hud.settings_index, -1)
-		KEY_RIGHT:
-			_adjust_setting(hud.settings_index, 1)
-		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
-			_activate_setting(hud.settings_index)
-		KEY_ESCAPE:
-			if hud.preferences:
-				_flip_settings()
-			else:
-				_close_settings()
-
-
-func _flip_settings() -> void:
-	hud.preferences = not hud.preferences
-	hud.settings_index = 0
+	hud.exit_from_settings = from_settings
+	hud.restart_prompt = restart and not Game.is_daily()
+	hud.leave_prompt = true
+	hud.leave_saves = not restart and _can_save()
+	hud.dialogs.focus_key = "stay"
 	hud.dialogs.hits.clear()
+	hud.toast_left = 0.0
 
 
-func _preference(index: int, direction: int) -> void:
-	match index:
-		1:
+func _exit_choice(choice: String) -> void:
+	if choice == "stay":
+		if not hud.exit_from_settings:
+			_close_settings()
+			return
+		hud.leave_prompt = false
+		hud.leave_saves = _can_save()
+		hud.restart_prompt = false
+		hud.exit_from_settings = false
+		hud.dialogs.focus_key = "row_0"
+		hud.dialogs.hits.clear()
+	elif choice == "leave":
+		if hud.leave_saves and not _save_game("auto"):
+			hud.show_toast(Loc.t("保存失败，已保留本局", "Save failed. Your run is still open."))
+			hud.dialogs.focus_key = "stay"
+			return
+		var restart := hud.restart_prompt
+		_close_settings()
+		if restart:
+			_restart()
+		else:
+			_back_to_menu(true)
+
+
+func _handle_settings_input(event: InputEvent) -> void:
+	var action := ""
+	var panel = hud.dialogs
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		action = panel.hit(event.position)
+		panel.focus_key = ""
+	elif event is InputEventKey and event.pressed and not event.echo:
+		if hud.leave_prompt:
+			action = "stay" if event.keycode == KEY_ESCAPE else panel.nav_key(event)
+		else:
+			match event.keycode:
+				KEY_ESCAPE: action = "row_0"
+				KEY_F1: action = "open_guide"
+				KEY_TAB: action = "section/%d" % posmod(hud.settings_section + (-1 if event.shift_pressed else 1), 4)
+				KEY_UP, KEY_DOWN:
+					var order: Array = panel.hits.keys()
+					if order.is_empty():
+						return
+					var i := order.find(panel.focus_key)
+					if i < 0 and event.keycode == KEY_UP:
+						i = 0
+					panel.focus_key = order[posmod(i + (-1 if event.keycode == KEY_UP else 1), order.size())]
+					Audio.play("focus")
+					return
+				KEY_LEFT, KEY_RIGHT:
+					var key: String = panel.focus_key
+					if key.begins_with("more_") or key.begins_with("less_"):
+						action = ("less_" if event.keycode == KEY_LEFT else "more_") + key.get_slice("_", 1)
+						panel.focus_key = action
+					else:
+						action = "section/%d" % posmod(hud.settings_section + (-1 if event.keycode == KEY_LEFT else 1), 4)
+				_: action = panel.nav_key(event)
+	if action.is_empty() or action == "@focus":
+		return
+	get_viewport().set_input_as_handled()
+	if hud.leave_prompt:
+		_exit_choice(action)
+		return
+	if action.begins_with("section/"):
+		hud.settings_section = action.get_slice("/", 1).to_int()
+		panel.focus_key = action if event is InputEventKey else ""
+		panel.hits.clear()
+	elif action.begins_with("less_") or action.begins_with("more_"):
+		_step_setting(action.get_slice("_", 1), -1 if action.begins_with("less_") else 1)
+	else:
+		_activate_setting(action)
+	Audio.play("snap" if action.ends_with("_sfx") else "click")
+
+
+func _step_setting(id: String, direction: int) -> void:
+	match id:
+		"font":
 			var step := int(Save.get_setting("font_step")) + direction
-			Save.set_setting("font_step", clampi(step, 0, Profile.FONT_SCALES.size() - 1))
-		2, 4:
-			var key := "pause_on_blur" if index == 2 else "submit_scores"
-			Save.set_setting(key, not Save.get_setting(key))
-		3:
+			Save.set_setting("font_step", clampi(step, 0, Profile.FONT_SCALES.size()-1))
+		"save":
 			var i := Profile.INTERVALS.find(Save.get_setting("autosave_interval"))
 			Save.set_setting("autosave_interval", Profile.INTERVALS[clampi(i+direction, 0, Profile.INTERVALS.size()-1)])
 			_schedule_save()
-		5, 6:
-			hud.handbook.open(0 if index == 5 else hud.handbook.NEWS)
+		"1", "2", "sfx":
+			var key: String = {"1":"master_volume", "2":"music_volume", "sfx":"sfx_volume"}[id]
+			Save.set_setting(key, clampi(roundi(float(Save.get_setting(key)) * 10.0) + direction, 0, 10) / 10.0)
+		"5":
+			var value := float(Save.get_setting("station_remove_time", 0.8))
+			Save.set_setting("station_remove_time", clampi(roundi(value * 10.0) + direction, 4, 20) / 10.0)
+			_apply_editor_settings()
 	_sync_settings_values()
 
 
-func _adjust_setting(index: int, direction: int) -> void:
-	if Save == null:
-		return
-	if hud.preferences:
-		_preference(index, direction)
-		return
-	match index:
-		1:
-			var master := clampf(float(Save.get_setting("master_volume", 0.8)) + 0.1 * direction, 0.0, 1.0)
-			Save.set_setting("master_volume", master)
-		2:
-			var music := clampf(float(Save.get_setting("music_volume", 0.7)) + 0.1 * direction, 0.0, 1.0)
-			Save.set_setting("music_volume", music)
-		3:
-			Save.set_setting("fullscreen", not bool(Save.get_setting("fullscreen", false)))
-		4:
-			_toggle_language()
-		5:
-			var remove_time := clampf(
-				float(Save.get_setting("station_remove_time", 0.8)) + 0.1 * direction, 0.4, 2.0)
-			Save.set_setting("station_remove_time", remove_time)
-			_apply_editor_settings()
-		7, 8, 9, 10:
-			var key: String = ["accessible_colors", "adaptive_music", "show_tips", "city_events"][index - 7]
+func _activate_setting(action: String) -> void:
+	match action:
+		"row_0": _close_settings()
+		"account": _open_account()
+		"row_4": _toggle_language()
+		"row_6": hud.show_name_editor("" if Save.needs_player_name() else Save.player_name())
+		"row_11", "row_12": _request_exit(action == "row_11")
+		"open_guide", "news": hud.handbook.open(0 if action == "open_guide" else hud.handbook.NEWS)
+		_:
+			var key: String = {
+				"row_3":"fullscreen", "row_7":"accessible_colors", "row_8":"adaptive_music",
+				"row_9":"show_tips", "row_10":"city_events", "motion":"reduce_motion",
+				"pause":"pause_on_blur", "submit":"submit_scores",
+			}.get(action, "")
+			if key.is_empty():
+				return
 			Save.set_setting(key, not bool(hud.settings_values[key]))
-			if index == 7:
+			if key == "accessible_colors":
 				network.set_accessible(bool(Save.get_setting(key)))
-			elif index == 9:
+			elif key == "show_tips":
 				hud.controls.show_tips = bool(Save.get_setting(key))
 				hud.controls.tips.hidden = false
-			elif index == 10 and simulation != null:
+			elif key == "city_events" and simulation != null:
 				_apply_city_events()
 	_sync_settings_values()
 
@@ -1546,29 +1682,13 @@ func _apply_city_events() -> void:
 	simulation.city.events.configure(enabled, network, simulation.elapsed)
 
 
-func _activate_setting(index: int) -> void:
-	if hud.preferences and index != 0:
-		_preference(index, 1)
-		return
-	match index:
-		0: _close_settings()
-		1, 2, 3, 4, 5, 7, 8, 9, 10: _adjust_setting(index, 1)
-		6: hud.show_name_editor("" if Save.needs_player_name() else Save.player_name())
-		11:
-			_close_settings()
-			_restart()
-		12:
-			if _can_save() and not _save_game("auto"):
-				return
-			_close_settings()
-			_back_to_menu(true)
-
-
 func _toggle_language() -> void:
 	if Save == null:
 		return
 	var current := String(Save.get_setting("language", "zh"))
 	Save.set_setting("language", "en" if current == "zh" else "zh")
+	if hud.mode_menu:
+		hud.departures.reload_slots()
 	if simulation != null:
 		if simulation.mission != null:
 			hud.map_name = simulation.mission.title()
@@ -1584,6 +1704,10 @@ func _handle_week_input(event: InputEvent) -> void:
 			_choose_upgrade(0)
 		elif event.keycode == KEY_2:
 			_choose_upgrade(1)
+		else:
+			var key := hud.dialogs.nav_key(event)
+			if key.begins_with("select_"):
+				_choose_upgrade(key.get_slice("_", 1).to_int())
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var index := hud.card_at((event as InputEventMouseButton).position)
 		if index >= 0:
@@ -1705,7 +1829,11 @@ func _on_contract_paid(amount: int) -> void:
 
 
 func _on_accounts_closed(number: int, cost: int) -> void:
-	hud.show_toast(Loc.t("第 %d 周维护费 %d 金币，运营页可查周报", "Week %d upkeep %d · see Reports") % [number, cost])
+	var line := Loc.t("第 %d 周  ·  维护 %d    %s    查看周报","W%d  ·  Upkeep %d    %s    View bill") % [
+		number,cost,simulation.ops.spend_label(1)]
+	hud.show_toast(line)
+	hud.receipt_week = number
+	hud.toast_left = 6.0
 
 
 func _on_journey_finished(person: Passenger, station: Station) -> void:
@@ -1719,6 +1847,12 @@ func _on_passengers_delivered(station: Station, count: int) -> void:
 	if fx_layer != null:
 		fx_layer.spawn_delivery(station.pos, count)
 	Audio.play("deliver")
+
+
+func _on_station_snapped(station: Station) -> void:
+	if fx_layer != null:
+		fx_layer.spawn_snap(station.pos)
+	Audio.play("snap",station.shape)
 
 
 func _on_overload_started(station: Station) -> void:
@@ -1843,13 +1977,19 @@ func _build_ui() -> void:
 	hud = Hud.new()
 	hud.name = "Hud"
 	ui.add_child(hud)
+	account.name = "Account"
+	ui.add_child(account)
+	hud.account_surface = account.board
 	hud.setup(network, level)
 	hud.controls.editor = editor
+	hud.track_detail.terrain = map_view.terrain
 	hud.controls.show_tips = bool(Save.get_setting("show_tips", true)) and not _skip_onboarding and not Game.is_daily() and not _demo
 	editor.toast_requested.connect(hud.show_toast)
 	editor.settings_requested.connect(_open_settings)
 	editor.stock_drop_requested.connect(_on_stock_drop)
 	editor.passenger_picked.connect(_open_room)
+	editor.station_picked.connect(_inspect_station)
+	editor.station_snapped.connect(_on_station_snapped)
 	hud.name_submitted.connect(_on_player_name_submitted)
 	if Cloud != null:
 		Cloud.updated.connect(_on_cloud_updated)
@@ -2011,6 +2151,7 @@ func _setup_tutorial() -> void:
 
 
 func _on_tutorial_step_changed(_index: int) -> void:
+	Audio.play("stamp")
 	_refresh_tutorial_hud()
 	if _tutorial != null and _tutorial.step == 11 and not _tutorial_upgrade_offered:
 		_tutorial_upgrade_offered = true
@@ -2131,7 +2272,7 @@ func _apply_pose() -> void:
 				st.waiting.append(Passenger.new(Shape.Kind.CIRCLE))
 			_advance_sim(300)
 		"pick":
-			# 演示：从左上角图标把一列车拖到线路上
+			# 演示：从底栏把一列车拖到线路上
 			simulation.inventory_trains += 1
 			simulation.inventory_interchanges += 1
 			if not network.lines.is_empty():
@@ -2388,6 +2529,7 @@ func _run_smoke() -> void:
 	if simulation != null:
 		_advance_sim(_smoke_ticks)
 	_print_stats()
+	await Audio.finish()
 	get_tree().quit(0)
 
 
@@ -2397,6 +2539,7 @@ func _run_cloud_post_test() -> void:
 		Cloud.submit_best("classic", "cloud_smoke_city", 42)
 	await get_tree().create_timer(3.0).timeout
 	print("CLOUD_POST_TEST_DONE")
+	await Audio.finish()
 	get_tree().quit(0)
 
 
@@ -2407,6 +2550,5 @@ func _capture_and_quit() -> void:
 	var err := image.save_png(_shot_path)
 	_print_stats()
 	print("SCREENSHOT ", _shot_path, " err=", err)
-	Audio.shutdown()
-	await get_tree().create_timer(0.15).timeout
+	await Audio.finish()
 	get_tree().quit(0 if err == OK else 1)

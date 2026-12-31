@@ -2,7 +2,7 @@ extends Node
 ## 程序化音频：启动时合成音效与氛围音乐，零素材依赖。
 ## 列车、上车、换乘和满载提示单独限频，防止大地图的同时到站事件叠得过响。
 const COOLDOWN_MS := {"station": 160, "deliver": 115, "board": 170, "transfer": 220,
-	"depart": 110, "warn": 800, "upgrade": 240}
+	"depart": 110, "warn": 800, "upgrade": 240, "focus": 74, "snap": 45, "stamp": 310, "click": 38}
 
 var _sfx := {}
 var _players: Array[AudioStreamPlayer] = []
@@ -14,6 +14,7 @@ var _target := Vector3(0.35, 0.0, 0.0)
 var adaptive := true
 var _master_volume := 0.8
 var _music_volume := 0.7
+var _sfx_volume := 1.0
 
 
 func _ready() -> void:
@@ -30,7 +31,7 @@ func _ready() -> void:
 
 
 func play(sound: String, variation: int = 0) -> void:
-	if not _sfx.has(sound) or _players.is_empty() or _master_volume <= 0.0:
+	if not _sfx.has(sound) or _players.is_empty() or _master_volume <= 0.0 or _sfx_volume <= 0.0:
 		return
 	var now := Time.get_ticks_msec()
 	if now - int(_last_event.get(sound, -2000)) < int(COOLDOWN_MS.get(sound, 0)):
@@ -68,17 +69,32 @@ func _mix() -> void:
 
 
 ## 应用音量设置（0~1 线性）；headless 下播放器为空，直接跳过。
-func apply_volumes(master: float, music: float) -> void:
+func apply_volumes(master: float, music: float, effects := 1.0) -> void:
 	_master_volume = clampf(master, 0.0, 1.0)
 	_music_volume = clampf(music, 0.0, 1.0)
+	_sfx_volume = clampf(effects, 0.0, 1.0)
+	var gain := _master_volume * _sfx_volume
 	for player in _players:
-		player.volume_db = linear_to_db(maxf(_master_volume, 0.0001))
+		if gain <= 0.0:
+			player.stop()
+		player.volume_db = linear_to_db(maxf(gain, 0.000001))
 	_mix()
 
 
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST:
-		shutdown()
+## 固定步长下，九帧可能远小于 150 毫秒。音频线程按真实时间混音。
+## 弱引用不延长流的生命期。设备停摆时也要允许应用退出。
+func finish() -> void:
+	var streams: Array[WeakRef] = []
+	for player in _layers + _players:
+		if player.stream != null:
+			streams.append(weakref(player.stream))
+	shutdown()
+	var deadline := Time.get_ticks_msec() + 450
+	while not streams.is_empty() and Time.get_ticks_msec() < deadline:
+		if streams.back().get_ref() == null:
+			streams.pop_back()
+		else:
+			await get_tree().process_frame
 
 
 func _exit_tree() -> void:
@@ -108,7 +124,10 @@ func _build_sfx() -> void:
 	_sfx["upgrade"] = WaveGen.chime([523.25, 659.25, 783.99], 0.55, 0.30)
 	_sfx["warn"] = WaveGen.blip(240.0, 180.0, 0.30, 0.28)
 	_sfx["gameover"] = WaveGen.chime([392.0, 311.13, 246.94], 1.00, 0.32)
-	_sfx["click"] = WaveGen.blip(1000.0, 1000.0, 0.04, 0.08)
+	_sfx["click"] = WaveGen.blip(820.0, 540.0, 0.045, 0.10)
+	_sfx["focus"] = WaveGen.blip(550.0, 390.0, 0.028, 0.055)
+	_sfx["snap"] = WaveGen.blip(730.0, 1040.0, 0.065, 0.125)
+	_sfx["stamp"] = WaveGen.blip(490.0, 1260.0, 0.19, 0.16)
 
 
 func _build_music() -> void:

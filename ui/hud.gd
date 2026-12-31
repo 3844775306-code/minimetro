@@ -1,15 +1,16 @@
 class_name Hud
 extends Control
 ## HUD 与全部菜单：资源/分数、周抽卡、换乘站点选、模式选择、暂停/设置、结束遮罩。
-## 常规文字走 Loc 双语，网页端使用随包的 Noto Sans SC。
+## 常规文字走 Loc 双语，所有平台共用 UiFonts 字体栈。
 
-const INK := Color("#2B2B2B")
-const MUTED := Color("#7C7568")
-const PAPER := Color("#FBF8F1")
+const Style := preload("res://ui/rail_style.gd")
+const INK := Style.INK
+const MUTED := Style.SUB
+const PAPER := Style.PAPER
 const WATER := Color("#CFE4EA")
-const ACCENT := Color("#D64545")
-const GOLD := Color("#E8A33D")
-const TEAL := Color("#2F8F9D")
+const ACCENT := Style.RUST
+const GOLD := Style.AMBER
+const TEAL := Style.TEAL
 const DEEP := Color("#121518")
 const TITLE := preload("res://art/wordmark.svg")
 const HUD_OCCLUSION_SHADER := preload("res://art/shaders/hud_occlusion.gdshader")
@@ -20,6 +21,10 @@ const CHIP_GAP := 12.0
 var network: MetroNetwork = null
 var level: LevelData = null
 var font: Font = null
+var strong_font: Font
+var type_scale := 1.0
+var reduce_motion := false
+var ui_time := 0.0
 
 var paused := false
 var speed := 1.0
@@ -37,6 +42,7 @@ var weekday := ""
 var stage_label := ""
 ## 当前地图名（显示在屏幕顶部中央）
 var map_name := ""
+var navigation := preload("res://ui/panel_navigation.gd").new()
 var handbook := preload("res://ui/handbook.gd").new(self)
 var community := preload("res://ui/community.gd").new(self)
 var campaign := preload("res://ui/campaign_panel.gd").new(self)
@@ -44,6 +50,7 @@ var room := preload("res://ui/control_room.gd").new(self)
 var blueprints := preload("res://ui/blueprints.gd").new(self)
 var atlas := preload("res://ui/atlas.gd").new(self)
 var controls := preload("res://ui/network_controls.gd").new(self)
+var track_detail := preload("res://ui/track_detail.gd").new()
 ## 鼠标悬停车站时显示的地标名称
 var heatmap := false
 var hover_landmark := ""
@@ -83,7 +90,7 @@ var development_mode := false
 var coins := 0
 var shop_open := false
 ## 每种商品的购买次数（用于动态价格显示）
-var shop_purchase_counts := {}
+var shop_feedback := ""
 var _shop_button_rect := Rect2()
 var _shop_close_rect := Rect2()
 var _shop_item_rects: Array[Rect2] = []
@@ -105,33 +112,27 @@ var _tutorial_skip_rect := Rect2()
 var _tutorial_start_rect := Rect2()
 var _tutorial_menu_rect := Rect2()
 
-## 排行榜 / 地图大厅浮层
-var leaderboard_open := false
-var leaderboard_title := ""
-var leaderboard_subtitle := ""
-var leaderboard_lines: Array[String] = []
-var _leaderboard_back_rect := Rect2()
-## 地图排行榜按配置分类：每个分类有 title/lines
-var _leaderboard_categories: Array[Dictionary] = []
-var _leaderboard_category_index := 0
-var _leaderboard_category_rects: Array[Rect2] = []
-var map_hall_open := false
-var map_hall_entries: Array = []
-var _hall_terrain := {}
-var _map_hall_row_rects: Array[Rect2] = []
-var _map_hall_back_rect := Rect2()
+var records := preload("res://ui/records.gd").new(self)
+var leaderboard_open: bool:
+	get: return records.mode in ["daily","city"]
+var map_hall_open: bool:
+	get: return records.mode == "hall"
 ## 模式菜单里的城市选择
 var menu_cities: Array = []
 var city_index := 0
 
 var settings_menu := false
-var settings_index := 0
-var preferences := false
-## 主循环每帧回填：master_volume / music_volume / fullscreen / language / player_name
+var leave_prompt := false
+var leave_saves := false
+var settings_section := 0
+var restart_prompt := false
+var exit_from_settings := false
 var settings_values := {}
 
 var toast_text := ""
 var toast_left := 0.0
+var receipt_week := 0
+var receipt_rect := Rect2()
 ## 玩家名输入框（设置菜单中的"玩家名"）
 var name_edit: LineEdit = null
 var naming_design := false
@@ -145,8 +146,9 @@ var ui_text_scale := 1.0
 var _mobile_ui := false
 var touch_active := false
 var _oversampling := 0.0
+var account_surface: Control
 
-## 四角 HUD 遮挡站台时自动“隐身”，但保留很淡的轮廓；输入也会穿透到站台。
+## 手动放大后，已开始的拖线可让边栏淡出以看清下方目标站。
 var _hud_material: ShaderMaterial = null
 var _ghost_tl := 0.0
 var _ghost_tr := 0.0
@@ -158,17 +160,29 @@ var _br_rect := Rect2()
 var _bl_rect := Rect2()
 
 
-## 四角 HUD 遮挡站台时自动“隐身”，但保留很淡的轮廓；输入也会穿透到站台。
+## 首次按下始终由可见控件接收，防止“自动视野”和库存被视口边缘的站台拦截。
 func _update_corner_occlusion(delta: float) -> void:
 	if _hud_material == null:
 		return
+	if not controls.manual or controls.editor == null or not controls.editor.is_busy():
+		if material != null:
+			material = null
+			_ghost_tl = 0.0
+			_ghost_tr = 0.0
+			_ghost_bl = 0.0
+			_ghost_br = 0.0
+		return
+	if material == null:
+		material = _hud_material
 	var vp := get_viewport_rect().size
 	var mapping: Transform2D = controls.toolbar_space(vp)
 	var logical := Vector2(1350, vp.y / mapping.get_scale().x) if vp.y > vp.x * 0.94 else vp
-	_tl_rect = mapping * Rect2(20, 18, 679, 194)
-	_tr_rect = mapping * Rect2(logical.x - 643, 18, 623, 194)
-	_br_rect = mapping * Rect2(logical.x - 591, logical.y - 130, 575, 122)
-	_bl_rect = mapping * Rect2(20, logical.y - 130, 585 if development_mode or level.sandbox else 370, 122)
+	var top := controls.TOP_TALL if vp.y > vp.x * 0.94 else controls.TOP
+	var foot := controls.FOOT_TALL if vp.y > vp.x * 0.94 else controls.FOOT
+	_tl_rect = mapping * Rect2(0, top, minf(870, logical.x * 0.65), 130)
+	_tr_rect = mapping * Rect2(logical.x - 476, top, 476, 130)
+	_bl_rect = mapping * Rect2(0, logical.y - foot, logical.x * 0.5, foot)
+	_br_rect = mapping * Rect2(logical.x * 0.5, logical.y - foot, logical.x * 0.5, foot)
 	var playable := network != null and not mode_menu and not game_over \
 		and not week_modal and not settings_menu and not leaderboard_open \
 		and not map_hall_open and not startup_intro_active and not shop_open and not reports.active and not atlas.active and not blueprints.active and not room.active and not campaign.active and not community.active
@@ -216,7 +230,7 @@ func _occlusion(has_station: bool, rect: Rect2, pointer: Vector2) -> float:
 	if not has_station:
 		return 0.0
 	if rect.has_point(pointer):
-		return 1.0 if ui_ghost_at(pointer) else 0.0
+		return 1.0 if _over_station(pointer) else 0.0
 	return 0.46
 
 
@@ -224,10 +238,8 @@ static func _rect_to_vec4(rect: Rect2) -> Vector4:
 	return Vector4(rect.position.x, rect.position.y, rect.size.x, rect.size.y)
 
 
-## 这个屏幕点是否落在正在“隐身”的 HUD 角上；Main 用它让点击穿透到站台。
-func ui_ghost_at(pos: Vector2) -> bool:
-	if network == null or not (_tl_rect.has_point(pos) or _tr_rect.has_point(pos) \
-			or _br_rect.has_point(pos) or _bl_rect.has_point(pos)):
+func _over_station(pos: Vector2) -> bool:
+	if network == null:
 		return false
 	var canvas := get_viewport().get_canvas_transform()
 	for st in network.stations:
@@ -239,8 +251,11 @@ func ui_ghost_at(pos: Vector2) -> bool:
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	font = UiFonts.get_font()
+	strong_font = UiFonts.get_font(UiFonts.ACTION, true)
 	_oversampling = get_viewport().oversampling_override
+	_update_ui_scale()
 	_mobile_ui = OS.get_name() in ["Android", "iOS"] \
 		or OS.has_feature("mobile") \
 		or OS.get_cmdline_user_args().has("--mobile-ui") \
@@ -251,6 +266,7 @@ func _ready() -> void:
 			and window_size.x >= window_size.y:
 		_mobile_ui = true
 	ui_text_scale = 1.28 if _mobile_ui else 1.0
+	add_child(track_detail)
 	name_edit = LineEdit.new()
 	name_edit.add_theme_font_override("font", font)
 	name_edit.visible = false
@@ -270,7 +286,6 @@ func _ready() -> void:
 	add_child(name_edit)
 	_hud_material = ShaderMaterial.new()
 	_hud_material.shader = HUD_OCCLUSION_SHADER
-	material = _hud_material
 	set_process(true)
 
 
@@ -281,6 +296,8 @@ func setup(net: MetroNetwork, lvl: LevelData) -> void:
 
 
 func show_toast(message: String) -> void:
+	receipt_week = 0
+	receipt_rect = Rect2()
 	toast_text = message
 	toast_left = 2.0
 	queue_redraw()
@@ -331,11 +348,15 @@ func hide_mode_menu() -> void:
 
 
 func show_shop() -> void:
+	shop_feedback = ""
+	dialogs.focus_key = ""
 	shop_open = true
 	queue_redraw()
 
 
 func hide_shop() -> void:
+	dialogs.focus_key = ""
+	dialogs.hits.clear()
 	shop_open = false
 	_shop_item_rects = []
 	_shop_close_rect = Rect2()
@@ -368,20 +389,24 @@ func card_at(pos: Vector2) -> int:
 
 func show_settings() -> void:
 	settings_menu = true
-	preferences = false
-	settings_index = 0
+	settings_section = 0
+	leave_prompt = false
+	restart_prompt = false
+	exit_from_settings = false
+	dialogs.focus_key = ""
+	dialogs.hits.clear()
 	queue_redraw()
 
 
 func hide_settings() -> void:
 	settings_menu = false
+	leave_prompt = false
+	restart_prompt = false
+	exit_from_settings = false
+	dialogs.focus_key = ""
+	dialogs.hits.clear()
 	queue_redraw()
 
-
-func settings_row_count() -> int:
-	if preferences:
-		return 7
-	return 11 if mode_menu else 13
 
 func show_name_editor(current_name: String, required: bool = false) -> void:
 	if name_edit == null:
@@ -421,6 +446,7 @@ func _on_name_edit_submitted(text: String) -> void:
 
 
 func _process(delta: float) -> void:
+	ui_time += delta
 	_update_ui_scale()
 	if toast_left > 0.0:
 		toast_left = maxf(0.0, toast_left - delta)
@@ -436,8 +462,7 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
-## 播放一次启动动画；点击/按键由 Main 调用 skip_startup_intro() 跳过。
-## 手机端字号整体放大；桌面 2400×1200 保持原尺寸。
+## 离开场景时恢复视口原有的字体过采样设置。
 func _exit_tree() -> void:
 	if get_viewport() != null:
 		get_viewport().oversampling_override = _oversampling
@@ -447,17 +472,22 @@ func _update_ui_scale() -> void:
 	var win := DisplayServer.window_get_size()
 	# 竖屏控件会二次放大，按最终字号栅格化文字，避免先缩小再放大导致模糊。
 	var sampling := 1.0 if win.x > 0 and win.x < 1500 and win.x < win.y else _oversampling
+	if is_instance_valid(account_surface) and account_surface.is_visible_in_tree() and size.x > 0.0:
+		# 表单额外缩放，按最终像素尺寸采样，避免小字号被先缩小再放大。
+		sampling = clampf(ceilf(win.x / size.x * account_surface.scale.x * 5.0) * 0.25, 1.0, 2.5)
 	if not is_equal_approx(get_viewport().oversampling_override, sampling):
 		get_viewport().oversampling_override = sampling
 	var compact_window := win.x > 0 and win.y > 0 and win.y <= 1120 and win.x >= win.y
 	var target := 1.28 if (_mobile_ui or compact_window) else 1.0
-	target *= Profile.FONT_SCALES[int(Save.get_setting("font_step", 0))]
+	type_scale = Profile.FONT_SCALES[int(Save.get_setting("font_step", 0))]
+	reduce_motion = Save.get_setting("reduce_motion", false)
+	target *= type_scale
 	if not is_equal_approx(ui_text_scale, target):
 		ui_text_scale = target
 		queue_redraw()
 
 
-## 手机端最小字号：以主菜单「发车」在手机上的字号为下限。
+## 未按屏幕方向单独排版的旧控件沿用最小字号。
 const MOBILE_MIN_FONT := 37
 
 func _scaled_size(size: int) -> int:
@@ -468,6 +498,8 @@ func _scaled_size(size: int) -> int:
 
 
 func start_startup_intro() -> void:
+	if reduce_motion:
+		return
 	startup_intro_active = true
 	startup_intro_time = 0.0
 	queue_redraw()
@@ -479,7 +511,51 @@ func skip_startup_intro() -> void:
 	queue_redraw()
 
 
+## 只修正单指发出的按钮事件。世界坐标、拖线、双指变换和文本选择沿用原触点。
+func touch_button(point: Vector2, dp: float) -> Vector2:
+	var panel = active_panel()
+	if panel == null or panel.hit(point)!="" or name_edit_open or startup_intro_active:
+		return point
+	var protected := Rect2()
+	if panel == controls:
+		if controls.editor.is_busy() or _over_station(point) or stock_icon_at(point)!="" or line_chip_at(point)>=0:
+			return point
+		protected = controls.map_area(get_viewport_rect().size)
+	elif panel == departures.studio or panel == blueprints:
+		protected = panel.paper
+	elif panel == handbook and point.distance_to(handbook._preview_start) < handbook._preview_radius:
+		return point
+	elif panel == community and community.field != null and community.field.visible:
+		protected = community.field.get_global_rect()
+	var target: String = panel.touch_hit(point,dp,protected)
+	return point if target=="" else panel.hits[target].get_center()
+
+
+func active_panel():
+	if handbook.active:
+		return handbook.notices if handbook.notices.active else handbook
+	if community.active: return community
+	if campaign.active: return campaign
+	if room.active: return room
+	if blueprints.active: return blueprints
+	if atlas.active: return atlas
+	if reports.active: return reports
+	if name_edit_open or line_cancel_id >= 0: return dialogs
+	if records.mode!="": return records
+	if shop_open or settings_menu or game_over or week_modal or (tutorial_active and tutorial_complete): return dialogs
+	if mode_menu:
+		return departures.studio if departures.page=="workshop" else departures
+	return controls
+
+
 func _draw() -> void:
+	_draw_panels()
+	if not startup_intro_active and not ending_focus:
+		navigation.draw(active_panel(),not week_modal)
+	track_detail.finish_frame()
+
+
+func _draw_panels() -> void:
 	if font == null or level == null:
 		return
 	var vp := get_viewport_rect().size
@@ -519,10 +595,8 @@ func _draw() -> void:
 		_draw_mode_menu(vp)
 	if settings_menu:
 		dialogs.settings(vp)
-	if leaderboard_open:
-		_draw_leaderboard(vp)
-	if map_hall_open:
-		_draw_map_hall(vp)
+	if records.mode != "":
+		records.draw(vp)
 	if shop_open:
 		dialogs.shop(vp)
 	if reports.active:
@@ -533,6 +607,8 @@ func _draw() -> void:
 		dialogs.cancel_line(vp)
 	if toast_left > 0 and not game_over and not name_edit_open and not week_modal:
 		controls.toast(vp)
+	elif not mode_menu:
+		controls.draw_honor(vp)
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +636,7 @@ func speed_button_at(pos: Vector2) -> int:
 	return 0
 
 
-## 左上角库存图标：列车 / 车厢 / 换乘中心 / 新干线 / 桥梁。
+## 底栏库存图标：列车 / 车厢 / 换乘中心 / 新干线 / 桥梁。
 func _draw_stock_icon(kind: String, center: Vector2, enabled: bool) -> void:
 	var ink := Color(INK, 0.9) if enabled else Color(MUTED, 0.45)
 	var paper := Color(PAPER, 0.95) if enabled else Color(PAPER, 0.5)
@@ -647,88 +723,6 @@ func tutorial_menu_at(pos: Vector2) -> bool:
 func _draw_mode_menu(vp: Vector2) -> void:
 	departures.draw(vp)
 
-func show_leaderboard(title: String, subtitle: String, lines: Array[String]) -> void:
-	leaderboard_open = true
-	leaderboard_title = title
-	leaderboard_subtitle = subtitle
-	leaderboard_lines = lines.duplicate()
-	_leaderboard_categories = []
-	_leaderboard_category_index = 0
-	map_hall_open = false
-	queue_redraw()
-
-
-## 按模式配置分类的地图排行榜。
-func show_rank_leaderboard(title: String, subtitle: String,
-		categories: Array[Dictionary], selected: int = 0) -> void:
-	leaderboard_open = true
-	leaderboard_title = title
-	leaderboard_subtitle = subtitle
-	_leaderboard_categories = categories.duplicate(true)
-	_leaderboard_category_index = clampi(selected, 0, maxi(categories.size() - 1, 0))
-	_sync_leaderboard_category_lines()
-	map_hall_open = false
-	queue_redraw()
-
-
-func _sync_leaderboard_category_lines() -> void:
-	if _leaderboard_categories.is_empty():
-		leaderboard_lines = []
-		return
-	var category: Dictionary = _leaderboard_categories[_leaderboard_category_index]
-	leaderboard_lines = []
-	var lines: Array = category.get("lines", [])
-	for line in lines:
-		leaderboard_lines.append(String(line))
-
-
-func leaderboard_category_at(pos: Vector2) -> int:
-	for i in _leaderboard_category_rects.size():
-		if _leaderboard_category_rects[i].has_point(pos):
-			return i
-	return -1
-
-
-func select_leaderboard_category(index: int) -> void:
-	if _leaderboard_categories.is_empty():
-		return
-	_leaderboard_category_index = clampi(index, 0, _leaderboard_categories.size() - 1)
-	_sync_leaderboard_category_lines()
-	queue_redraw()
-
-
-func hide_leaderboard() -> void:
-	leaderboard_open = false
-	queue_redraw()
-
-
-func show_map_hall(entries: Array) -> void:
-	map_hall_open = true
-	map_hall_entries = entries.duplicate(true)
-	_hall_terrain.clear()
-	leaderboard_open = false
-	queue_redraw()
-
-
-func hide_map_hall() -> void:
-	map_hall_open = false
-	queue_redraw()
-
-
-func map_hall_row_at(pos: Vector2) -> int:
-	for i in _map_hall_row_rects.size():
-		if _map_hall_row_rects[i].has_point(pos):
-			return i
-	return -1
-
-
-func leaderboard_back_at(pos: Vector2) -> bool:
-	return _leaderboard_back_rect.has_point(pos)
-
-
-func map_hall_back_at(pos: Vector2) -> bool:
-	return _map_hall_back_rect.has_point(pos)
-
 
 ## 左上角线路颜色条的命中：返回线路 id，-1 表示没点中。
 func line_chip_at(pos: Vector2) -> int:
@@ -753,185 +747,6 @@ func line_cancel_at(pos: Vector2) -> bool:
 	return line_cancel_id >= 0 and _line_cancel_rect.has_point(pos)
 
 
-func _draw_leaderboard(vp: Vector2) -> void:
-	draw_rect(Rect2(Vector2.ZERO, vp), Color(0.06, 0.07, 0.08, 0.80))
-	_draw_vignette(vp, 1.1)
-	var mobile := _mobile_ui
-	var has_categories := not _leaderboard_categories.is_empty()
-	var content_lines := leaderboard_lines.size()
-	var mobile_tab_rows := 2 if mobile and has_categories else 1
-	var panel_height := (360.0 if has_categories else 260.0) + float(content_lines) * 40.0
-	if mobile:
-		panel_height = (300.0 if not has_categories else 300.0) \
-			+ (float(mobile_tab_rows) * 64.0 if has_categories else 0.0) \
-			+ float(content_lines) * 46.0
-	var panel_size := Vector2(minf(1760.0, vp.x - 120.0), panel_height)
-	panel_size.y = minf(panel_size.y, vp.y - 100.0)
-	var panel := Rect2((vp - panel_size) * 0.5, panel_size)
-	_draw_soft_shadow(panel, 22.0, 0.40, Vector2(0.0, 16.0))
-	var poly := DrawUtil.rounded_rect(panel, 22.0, 10)
-	draw_colored_polygon(poly, Color(0.99, 0.97, 0.92, 0.99))
-	draw_polyline(DrawUtil.closed(poly), Color(GOLD, 0.42), 1.5, true)
-	draw_rect(Rect2(panel.position + Vector2(32.0, 0.0), Vector2(panel.size.x - 64.0, 4.0)),
-		Color(GOLD, 0.85))
-	_text_centered(leaderboard_title, panel.position.x + panel.size.x * 0.5,
-		panel.position.y + 62.0, 38, INK)
-	var subtitle := leaderboard_subtitle
-	if has_categories and _leaderboard_category_index < _leaderboard_categories.size():
-		var category: Dictionary = _leaderboard_categories[_leaderboard_category_index]
-		subtitle = "%s · %s" % [subtitle, String(category.get("metric", ""))]
-	_text_centered(subtitle, panel.position.x + panel.size.x * 0.5,
-		panel.position.y + 98.0, 21, MUTED)
-	var content_y := panel.position.y + (138.0 if not mobile else 156.0)
-	_leaderboard_category_rects = []
-	if has_categories:
-		var count := _leaderboard_categories.size()
-		var tab_gap := 6.0
-		if mobile:
-			var cols := 4
-			var row_gap := 8.0
-			var tab_w := (panel.size.x - 96.0 - 8.0 * float(cols - 1)) / float(cols)
-			for i in count:
-				var row := i / cols
-				var col := i % cols
-				var tab := Rect2(panel.position.x + 48.0 + float(col) * (tab_w + 8.0),
-					panel.position.y + 124.0 + float(row) * 64.0, tab_w, 56.0)
-				_leaderboard_category_rects.append(tab)
-				var selected := i == _leaderboard_category_index
-				var hovered := tab.has_point(get_global_mouse_position())
-				var tab_poly := DrawUtil.rounded_rect(tab, 10.0, 6)
-				draw_colored_polygon(tab_poly, Color(GOLD, 0.20 if selected else
-					(0.10 if hovered else 0.035)))
-				draw_polyline(DrawUtil.closed(tab_poly),
-					Color(GOLD, 0.60 if selected else 0.16), 1.2, true)
-				var name := String((_leaderboard_categories[i] as Dictionary).get("title", "?"))
-				_text_centered(name, tab.get_center().x, tab.position.y + 35.0, 15,
-					Color(INK, 0.92 if selected else 0.55))
-			content_y = panel.position.y + 124.0 + float(mobile_tab_rows) * 64.0 + 20.0
-		else:
-			var tab_w := (panel.size.x - 96.0 - tab_gap * float(count - 1)) / float(maxi(count, 1))
-			var tab_start := panel.position.x + 48.0
-			for i in count:
-				var tab := Rect2(tab_start + float(i) * (tab_w + tab_gap),
-					panel.position.y + 124.0, tab_w, 40.0)
-				_leaderboard_category_rects.append(tab)
-				var selected := i == _leaderboard_category_index
-				var hovered := tab.has_point(get_global_mouse_position())
-				var tab_poly := DrawUtil.rounded_rect(tab, 10.0, 6)
-				draw_colored_polygon(tab_poly, Color(GOLD, 0.20 if selected else
-					(0.10 if hovered else 0.035)))
-				draw_polyline(DrawUtil.closed(tab_poly),
-					Color(GOLD, 0.60 if selected else 0.16), 1.2, true)
-				var name := String((_leaderboard_categories[i] as Dictionary).get("title", "?"))
-				_text_centered(name, tab.get_center().x, tab.position.y + 27.0, 15,
-					Color(INK, 0.92 if selected else 0.55))
-			content_y = panel.position.y + 188.0
-	var y := content_y
-	for line in leaderboard_lines:
-		_text(line, Vector2(panel.position.x + 70.0, y), 23, INK)
-		y += 46.0 if mobile else 38.0
-		if y > panel.end.y - 110.0:
-			break
-	_leaderboard_back_rect = Rect2(Vector2(panel.position.x + panel.size.x * 0.5 - 160.0,
-		panel.end.y - 96.0), Vector2(320.0, 80.0))
-	_draw_touch_button(_leaderboard_back_rect, Loc.t("返回", "Back"),
-		_leaderboard_back_rect.has_point(get_global_mouse_position()))
-
-
-func _draw_map_hall_preview(entry: Dictionary, rect: Rect2) -> void:
-	var border := DrawUtil.rounded_rect(rect, 8.0, 6)
-	draw_colored_polygon(border, Color("#F3EFE6"))
-	var key := String(entry.get("id", ""))
-	if not _hall_terrain.has(key) or _hall_terrain[key][0] != rect:
-		var city := CustomMapStore.to_city_map(entry)
-		var settings := LevelData.new()
-		city.configure(settings)
-		var layer := preload("res://view/terrain_ink.gd").new()
-		var scale := minf(rect.size.x / settings.world_size.x, rect.size.y / settings.world_size.y)
-		var origin := rect.get_center() - settings.world_size * scale * 0.5
-		layer.build(settings, border, origin, Vector2.ONE * scale)
-		_hall_terrain[key] = [rect, layer]
-	_hall_terrain[key][1].draw(self)
-	draw_polyline(DrawUtil.closed(border), Color(0.55, 0.52, 0.47, 0.7), 1.5, true)
-
-
-func _draw_map_hall(vp: Vector2) -> void:
-	draw_rect(Rect2(Vector2.ZERO, vp), Color(0.06, 0.07, 0.08, 0.80))
-	_draw_vignette(vp, 1.1)
-	var mobile := _mobile_ui
-	var panel_size := Vector2(minf(1760.0, vp.x - 120.0),
-		(300.0 + float(map_hall_entries.size()) * 124.0) if mobile
-		else (260.0 + float(map_hall_entries.size()) * 96.0))
-	panel_size.y = minf(panel_size.y, vp.y - 100.0)
-	var panel := Rect2((vp - panel_size) * 0.5, panel_size)
-	_draw_soft_shadow(panel, 22.0, 0.40, Vector2(0.0, 16.0))
-	var poly := DrawUtil.rounded_rect(panel, 22.0, 10)
-	draw_colored_polygon(poly, Color(0.99, 0.97, 0.92, 0.99))
-	draw_polyline(DrawUtil.closed(poly), Color(GOLD, 0.42), 1.5, true)
-	draw_rect(Rect2(panel.position + Vector2(32.0, 0.0), Vector2(panel.size.x - 64.0, 4.0)),
-		Color(GOLD, 0.85))
-	_text_centered(Loc.t("地图大厅", "Map Hall"), panel.position.x + panel.size.x * 0.5,
-		panel.position.y + 64.0, 40, INK)
-	_text_centered(Loc.t("点选一张地图，即可加入城市列表",
-		"Choose a map to add it to your city list"),
-		panel.position.x + panel.size.x * 0.5, panel.position.y + 104.0, 21, MUTED)
-	_map_hall_row_rects = []
-	var y := panel.position.y + (160.0 if mobile else 140.0)
-	var row_w := panel.size.x - 120.0
-	var mouse := get_global_mouse_position()
-	for i in map_hall_entries.size():
-		var entry: Dictionary = map_hall_entries[i]
-		var row := Rect2(panel.position.x + 60.0, y, row_w, 112.0 if mobile else 84.0)
-		_map_hall_row_rects.append(row)
-		var hovered := row.has_point(mouse)
-		var row_poly := DrawUtil.rounded_rect(row, 12.0, 6)
-		draw_colored_polygon(row_poly, Color(INK, 0.06 if hovered else 0.03))
-		draw_polyline(DrawUtil.closed(row_poly), Color(0.72, 0.69, 0.62), 1.2, true)
-		var preview := Rect2(row.position + Vector2(12.0, 10.0 if mobile else 8.0),
-			Vector2(180.0, 92.0) if mobile else Vector2(150.0, 68.0))
-		_draw_map_hall_preview(entry, preview)
-		_text(Loc.t(String(entry.get("name_zh", "未命名")), String(entry.get("name_en", entry.get("name_zh", "Untitled")))),
-			row.position + Vector2(200.0 if mobile else 180.0, 48.0 if mobile else 36.0),
-			28, INK)
-		var source := Loc.t("本机地图", "Local map")
-		if Cloud.is_remote():
-			source = Loc.t("作者 %s · 下载 %d", "by %s · %d downloads") % [
-				String(entry.get("author", "?")), int(entry.get("downloads", 0))]
-		elif String(entry.get("id", "")) in ["hall_1", "hall_2", "hall_3"]:
-			source = Loc.t("内置示例", "Built-in example")
-		_text(source, row.position + Vector2(200.0 if mobile else 180.0, 94.0 if mobile else 66.0), 20, MUTED)
-		_text_centered(Loc.t("导入", "Import"), row.end.x - 100.0,
-			row.position.y + (68.0 if mobile else 50.0), 26, Color(INK, 0.8))
-		y += 124.0 if mobile else 96.0
-		if y > panel.end.y - 110.0:
-			break
-	_map_hall_back_rect = Rect2(Vector2(panel.position.x + panel.size.x * 0.5 - 160.0,
-		panel.end.y - 96.0), Vector2(320.0, 80.0))
-	_draw_touch_button(_map_hall_back_rect, Loc.t("返回", "Back"),
-		_map_hall_back_rect.has_point(get_global_mouse_position()))
-
-
-func _draw_touch_button(rect: Rect2, label: String, hovered: bool) -> void:
-	if rect.size.x <= 0.0:
-		return
-	_draw_soft_shadow(rect, 15.0, 0.22 if hovered else 0.12, Vector2(0.0, 7.0))
-	var poly := DrawUtil.rounded_rect(rect, 16.0, 10)
-	draw_colored_polygon(poly, Color("#FFFFFF") if hovered else Color("#FBF8F1", 0.96))
-	# 顶部一条极浅高光，底部一条强调色细线
-	draw_line(rect.position + Vector2(18.0, 2.0), Vector2(rect.end.x - 18.0, rect.position.y + 2.0),
-		Color(1.0, 1.0, 1.0, 0.72), 1.5, true)
-	draw_line(rect.position + Vector2(24.0, rect.size.y - 3.0),
-		Vector2(rect.end.x - 24.0, rect.position.y + rect.size.y - 3.0),
-		Color(ACCENT, 0.50 if hovered else 0.26), 2.0, true)
-	draw_polyline(DrawUtil.closed(poly), Color(INK, 0.34 if hovered else 0.20), 1.4, true)
-	_text_centered(label, rect.get_center().x,
-		rect.position.y + rect.size.y * 0.5 + 10.0, 30, INK)
-
-
-# ---------------------------------------------------------------------------
-# 小工具
-# ---------------------------------------------------------------------------
-
 func _draw_vignette(vp: Vector2, strength: float = 1.0) -> void:
 	for i in 9:
 		var depth := float(i) * 16.0
@@ -941,17 +756,6 @@ func _draw_vignette(vp: Vector2, strength: float = 1.0) -> void:
 		draw_rect(Rect2(Vector2(0.0, vp.y - depth - band), Vector2(vp.x, band)), Color(DEEP, alpha))
 		draw_rect(Rect2(Vector2(depth, 0.0), Vector2(band, vp.y)), Color(DEEP, alpha))
 		draw_rect(Rect2(Vector2(vp.x - depth - band, 0.0), Vector2(band, vp.y)), Color(DEEP, alpha))
-
-
-## 卡片背后的柔和投影（CanvasItem 没有 blur，用几层 alpha 叠出层次）。
-func _draw_soft_shadow(rect: Rect2, radius: float, strength: float = 0.18,
-		offset: Vector2 = Vector2(0.0, 9.0)) -> void:
-	var base := Rect2(rect.position + offset, rect.size)
-	for i in 3:
-		var grow := 5.0 + float(i) * 5.0
-		var alpha := strength * (0.42 - float(i) * 0.10)
-		var poly := DrawUtil.rounded_rect(base.grow(grow), radius + grow, 8)
-		draw_colored_polygon(poly, Color(0.04, 0.05, 0.06, alpha))
 
 
 func _draw_startup_intro(vp: Vector2) -> void:

@@ -11,9 +11,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $project = Get-Content -LiteralPath "$source/project.godot" -Raw -Encoding utf8
-if ($project -notmatch '(?m)^config/version="(\d+\.\d+\.\d+)"') { throw 'Missing application version.' }
+if ($project -notmatch '(?m)^config/version="(\d+\.\d+\.\d+(?:-rc\.\d+)?)"') { throw 'Missing application version.' }
 $version = $Matches[1]
 $label = "Railweft-$version"
+$isCandidate = $version -match '-rc\.\d+$'
 if (!$Output) { $Output = "$source/build/$version" }
 if ($Platforms -contains 'Android') {
     foreach ($key in 'PATH','USER','PASSWORD') {
@@ -74,6 +75,16 @@ try {
         }
         # Public builds never inherit a developer's database, cloud credentials or test data.
         [IO.File]::WriteAllText("$stage/cloud/supabase_config.json", '{"enabled":false,"community_v2":false}')
+        if ($isCandidate) {
+            # Use a separate app on Android and a separate Windows save directory for local candidates.
+            $presetFile = Join-Path $stage 'export_presets.cfg'
+            $preset = [IO.File]::ReadAllText($presetFile)
+            $preset = $preset.Replace('package/unique_name="io.github.u3844775306.railweft"','package/unique_name="io.github.u3844775306.railweft.preview"')
+            $preset = $preset.Replace('package/name="织轨 Railweft"','package/name="织轨 Preview"')
+            [IO.File]::WriteAllText($presetFile, $preset)
+            $candidateProject = $project.Replace('Godot/app_userdata/MiniMetro','Godot/app_userdata/RailweftPreview')
+            [IO.File]::WriteAllText("$stage/project.godot", $candidateProject)
+        }
         Invoke-RailweftExport 'Import' ''
     }
     if ($Platforms -contains 'Windows') {
@@ -82,13 +93,13 @@ try {
     if ($Platforms -contains 'Web') {
         $site = (New-Item -ItemType Directory -Path "$workspace/web").FullName
         Invoke-RailweftExport 'Web' "$site/play.html"
-        foreach ($file in 'index.html','station.css','station.js','title.svg','day.webp','night.webp') {
+        foreach ($file in 'index.html','station.css','station.js','RailweftLatin.woff2','RailweftHan.woff2','title.svg','day.webp','night.webp') {
             Copy-Item -LiteralPath "$source/web/$file" -Destination $site
         }
         Copy-Item -LiteralPath "$source/icon.svg" -Destination $site
         Copy-Item -LiteralPath "$source/art/THIRD_PARTY_NOTICES.txt" -Destination "$site/notices.txt"
         [IO.File]::WriteAllText("$site/.nojekyll",'')
-        foreach ($picture in 'network','puzzle','campaign','workshop') {
+        foreach ($picture in 'network','compare','puzzle','campaign','workshop') {
             & $ffmpeg -v error -i "$source/docs/press/$picture.png" -frames:v 1 -c:v libwebp -quality 95 -compression_level 6 "$site/$picture.webp"
             if ($LASTEXITCODE -ne 0) { throw "Cannot prepare $picture." }
         }

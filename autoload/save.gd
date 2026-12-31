@@ -8,6 +8,7 @@ var profile_path := PROFILE_PATH
 var profile: Profile = null
 var recovered := false
 var read_only := false
+var write_failed := false
 
 
 func _ready() -> void:
@@ -107,6 +108,11 @@ func load_profile() -> bool:
 
 ## 先写到同目录，校验后再替换。中断写入时不截断主档，损坏的主档不覆盖上次备份。
 func save_profile() -> bool:
+	write_failed = not _write_profile()
+	return not write_failed
+
+
+func _write_profile() -> bool:
 	if read_only or profile.source_version > Profile.VERSION:
 		return false
 	var previous := _read_profile(profile_path)
@@ -203,7 +209,7 @@ func apply_settings() -> void:
 	if has_node("/root/Audio"):
 		var audio := get_node("/root/Audio")
 		audio.adaptive = bool(profile.get_setting("adaptive_music", true))
-		audio.apply_volumes(master, music)
+		audio.apply_volumes(master, music, float(profile.get_setting("sfx_volume", 1.0)))
 	Loc.set_language(String(profile.get_setting("language", "zh")))
 	if DisplayServer.get_name() != "headless":
 		var fullscreen := bool(profile.get_setting("fullscreen", false))

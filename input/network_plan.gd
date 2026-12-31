@@ -12,6 +12,8 @@ var strategy := -1
 var _version := -1
 var _serial := 0
 var _steps := []
+var _future := []
+var _edited := 0
 
 
 func _init(owner: LineEditor) -> void:
@@ -45,21 +47,41 @@ func _blank() -> void:
 	_serial += 1
 
 
+func _capture() -> Array:
+	return [rows.duplicate(true),selected,reserve,strategy,_serial,_edited]
+
+
 func _keep() -> void:
-	_steps.append([rows.duplicate(true), selected, reserve, strategy, _serial])
+	_future.clear()
+	_steps.append(_capture())
+	_edited += 1
 	if _steps.size() > 96:
 		_steps.pop_front()
 
 
+func changed() -> bool:
+	return _edited > 0
+
+
 func undo() -> void:
-	if _steps.is_empty():
+	_swap(_steps,_future)
+
+
+func redo() -> void:
+	_swap(_future,_steps)
+
+
+func _swap(source: Array, target: Array) -> void:
+	if source.is_empty():
 		return
-	var step: Array = _steps.pop_back()
+	target.append(_capture())
+	var step: Array = source.pop_back()
 	rows = step[0]
 	selected = step[1]
 	reserve = step[2]
 	strategy = step[3]
 	_serial = step[4]
+	_edited = step[5]
 	_refresh(false)
 
 
@@ -134,8 +156,14 @@ func adjust(axis: int, delta: int) -> void:
 		_refresh(current().policy >= 0)
 
 
+func use_default() -> void:
+	if strategy != -1:
+		_keep()
+		strategy = -1
+
+
 func choose(policy: int) -> void:
-	if policy < 0 or policy >= Planner.NAMES.size():
+	if policy < 0 or policy >= Planner.NAMES.size() or (strategy == policy and current().policy == policy):
 		return
 	_keep()
 	current().policy = policy

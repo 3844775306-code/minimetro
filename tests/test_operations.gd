@@ -4,6 +4,7 @@ extends RefCounted
 static func run(h: TestHarness) -> void:
 	_test_service(h)
 	_test_accounts(h)
+	_test_spending(h)
 	_test_save(h)
 	_test_motion_save(h)
 	_test_pace(h)
@@ -11,6 +12,26 @@ static func run(h: TestHarness) -> void:
 	_test_thresholds(h)
 	_test_large_queue(h)
 	_test_conservation(h)
+
+
+static func _test_spending(h: TestHarness) -> void:
+	h.section("reports/ledger")
+	var ops := Operations.new()
+	ops.week.fleet = 50
+	ops.week.construction = 12
+	ops.week.maintenance = 14
+	ops.close_week(8)
+	h.eq(ops.spending(1).amount,50,"首周统计最大支出")
+	ops.week.fleet = 52
+	ops.week.construction = 46
+	ops.week.maintenance = 19
+	ops.close_week(100)
+	h.eq(ops.spending(1).key,"construction","支出增加最多的项目和绝对最大值分开")
+	h.eq(ops.spending(1).amount,34,"周报对照前一已结算周")
+	h.check(not ops.spending(0).compared and ops.spending(0).amount==0,"半周不比较完整周支出")
+	ops.week.maintenance = 22.7
+	h.eq(ops.spending(0).amount,23,"当前周展示待付维护费")
+	h.check(ops.spending(4).is_empty(),"没有历史记录时不推测")
 
 
 static func _run(seed_value: int, city_id: String = "paper") -> Simulation:

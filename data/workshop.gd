@@ -76,7 +76,11 @@ static func site_error(net: MetroNetwork, stops: Array, p: Vector2, moving := -1
 	if not AREA.has_point(p):
 		return Loc.t("请在虚线框内设站", "Place stations inside the dashed border")
 	if not net.station_site_clear(p):
-		return Loc.t("请避开水面、山体和禁建区", "Avoid water, hills and protected land")
+		if TerrainSurvey.distance_to(p, net.level.restricted_zones) < Shape.STATION_RADIUS + 4.0:
+			return Loc.t("这里是禁建区，请移到边界外", "Protected land. Move outside its boundary.")
+		if net.water_distance(p) < maxf(net.level.station_water_clearance, 0.01):
+			return Loc.t("离水面太近，请向岸上移动", "Too close to water. Move inland.")
+		return Loc.t("山体上不能设站，请移到山脚外", "Move away from the mountain.")
 	for i in stops.size():
 		if i != moving and p.distance_squared_to(Vector2(stops[i][0], stops[i][1])) < MIN_GAP * MIN_GAP:
 			return Loc.t("两站距离太近", "Too close to another station")
@@ -84,22 +88,30 @@ static func site_error(net: MetroNetwork, stops: Array, p: Vector2, moving := -1
 
 
 static func play_error(d: Dictionary) -> String:
+	return inspect(d).get("message", "")
+
+
+## 工坊实时校验与点击试玩共用一次检查。field 对应玩家可以改动的工具或规则。
+static func inspect(d: Dictionary, level: LevelData = null) -> Dictionary:
 	if not d.puzzle:
-		return ""
+		return {}
 	var shapes := {}
 	for stop in d.stops:
 		shapes[stop[2]] = true
 	if d.stops.size() < 3 or shapes.size() < 2:
-		return Loc.t("解谜至少需要 3 站、2 种形状", "Use at least 3 stops and 2 shapes")
+		return {"field": "stops", "message": Loc.t("解谜至少需要 3 站、2 种形状", "Use at least 3 stops and 2 shapes")}
 	if d.trains + d.express < 1:
-		return Loc.t("请至少配备一辆车", "Supply at least one train")
+		return {"field": "trains", "message": Loc.t("请至少配备一辆车", "Supply at least one train")}
 	if d.flow * d.time <= d.goal * 60:
-		return Loc.t("客流不足，请加大客流或延长时限", "Insufficient riders. Increase flow or duration")
+		return {"field": "flow", "message": Loc.t("客流不足，请加大客流或延长时限", "Increase passenger flow or duration")}
 	if d.rule in ["hubs", "twins"] and (d.lines < 2 or d.trains + d.express < 2):
-		return Loc.t("此目标至少需要两条线和两辆车", "This rule needs two lines and two trains")
+		return {"field": "lines" if d.lines < 2 else "trains", "message": Loc.t("此目标至少需要两条线和两辆车", "This rule needs two lines and two trains")}
 	if d.rule == "hubs" and d.hubs < 2:
-		return Loc.t("请配备至少两座换乘中心", "Supply two interchange upgrades")
-	return coverage(d).get("message", "")
+		return {"field": "hubs", "message": Loc.t("请配备至少两座换乘中心", "Supply two interchange upgrades")}
+	var issue := coverage(d, level)
+	if not issue.is_empty():
+		issue.field = {"water": "bridges", "hill": "tunnels", "both": "bridges", "zone": "stops"}[issue.kind]
+	return issue
 
 
 ## 只拦截能确定的缺口。每段连续的桥或隧道最多连接两块陆地。

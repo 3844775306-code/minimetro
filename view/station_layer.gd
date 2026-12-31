@@ -4,6 +4,22 @@ extends Node2D
 
 var network: MetroNetwork = null
 var _views := {}
+var radius_factor := 1.0:
+	set(value):
+		if is_equal_approx(value, radius_factor):
+			return
+		radius_factor = value
+		for view in _views.values():
+			view.radius_factor = value
+			view.queue_redraw()
+
+var reduce_motion := false:
+	set(value):
+		if value == reduce_motion:
+			return
+		reduce_motion = value
+		for view in _views.values():
+			view.reduce_motion = value
 
 
 func setup(net: MetroNetwork) -> void:
@@ -22,6 +38,8 @@ func _ensure_view(st: Station) -> void:
 		return
 	var view := StationView.new()
 	view.name = "Station%d" % st.id
+	view.radius_factor = radius_factor
+	view.reduce_motion = reduce_motion
 	add_child(view)
 	view.setup(st, network.level.overload_grace if network.level != null else 30.0)
 	_views[st.id] = view

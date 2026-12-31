@@ -5,12 +5,13 @@ extends RefCounted
 
 ## 无版本字段的旧档按第 0 版读取。保留来源版本，防止旧程序改写新格式。
 const VERSION := 2
-const RELEASE := "1.0.0"
+const RELEASE := "1.1.0"
 const INTERVALS := [30, 60, 120]
 const FONT_SCALES := [1.0, 1.12, 1.24]
 const DEFAULT_SETTINGS := {
 	"master_volume": 0.8,
 	"music_volume": 0.7,
+	"sfx_volume": 1.0,
 	"fullscreen": false,
 	"language": "zh",
 	"city": "paper",
@@ -31,6 +32,7 @@ const DEFAULT_SETTINGS := {
 	"onboarding_version": 0,
 	"station_remove_time": 0.8,
 	"font_step": 0,
+	"reduce_motion": false,
 	"pause_on_blur": true,
 	"autosave_interval": 60,
 	"submit_scores": true,
@@ -174,7 +176,7 @@ static func _read_setting(key: String, value: Variant) -> Variant:
 		if not _is_number(value):
 			return fallback
 		match key:
-			"master_volume", "music_volume": return clampf(value, 0.0, 1.0)
+			"master_volume", "music_volume", "sfx_volume": return clampf(value, 0.0, 1.0)
 			"station_remove_time": return clampf(value, 0.4, 2.0)
 			"onboarding_version": return int(clampf(value, 0, 100000))
 			"font_step": return int(value) if value >= 0 and value < FONT_SCALES.size() and value == floorf(value) else fallback

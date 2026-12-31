@@ -1,8 +1,9 @@
 extends RefCounted
 ## 选城、运营小图和主地图共享的地形图例。所有裁剪、等高线和斜纹只在换图时计算。
-const WATER := Color("#C4E1E9")
-const FORBIDDEN := Color("#A84A39")
-const HILL := Color("#BFD2B5")
+const WATER := Color("#B1DFE3")
+const NIGHT_WATER := Color("#27586A")
+const FORBIDDEN := Color("#AD4736")
+const HILL := Color("#BDD6BB")
 
 var water: Array[PackedVector2Array] = []
 var hills: Array[PackedVector2Array] = []
@@ -15,6 +16,8 @@ var signs: Array[Vector2] = []
 var _origin := Vector2.ZERO
 var _scale := Vector2.ONE
 var _weight := 1.0
+var _name_view := Rect2()
+var _name_boxes: Array[Rect2] = []
 
 
 func build(level: LevelData, mask: PackedVector2Array, origin := Vector2.ZERO, scale := Vector2.ONE) -> void:
@@ -80,7 +83,7 @@ func _clip(polygons: Array[PackedVector2Array], mask: PackedVector2Array) -> Arr
 
 
 func draw(surface: CanvasItem, night := 0.0) -> void:
-	var green := HILL.lerp(Color("#526F5C"), night)
+	var green := HILL.lerp(Color("#285450"), night)
 	# 黄昏时背景会经过中灰色。线条须与底色保持亮度差，避免同步插值时融为一片。
 	var edge := green.darkened(0.29) if night < 0.6 else green.lightened(0.37)
 	var border := FORBIDDEN if night < 0.45 else Color("#FFC4A8")
@@ -94,7 +97,7 @@ func draw(surface: CanvasItem, night := 0.0) -> void:
 		if _scale.x >= 0.9:
 			surface.draw_polyline(DrawUtil.offset(stroke, Vector2(-1.6, -1.8)), Color("#F7FBCF", 0.38), _weight, true)
 	for patch in water:
-		surface.draw_colored_polygon(patch, WATER)
+		surface.draw_colored_polygon(patch, WATER.lerp(NIGHT_WATER, night))
 	for area in reserves:
 		surface.draw_colored_polygon(area, Color("#F0D5C8").lerp(Color("#76504C"), night))
 		surface.draw_polyline(DrawUtil.closed(area), border, 2.8 * _weight, true)
@@ -111,9 +114,34 @@ func draw(surface: CanvasItem, night := 0.0) -> void:
 			Color("#FFFAF2"), radius * 0.27, true)
 
 
+## 镜头移动只比较已测量的地名边界。整条文字进出可视区域时才重画，
+## 包括先前未显示的名字，避免在地图边缘露出半个字。
+func update_name_view(area: Rect2) -> bool:
+	if area == _name_view:
+		return false
+	var previous := _name_view
+	_name_view = area
+	if not previous.has_area() or not area.has_area():
+		return previous.has_area() != area.has_area()
+	for box in _name_boxes:
+		if previous.encloses(box) != area.encloses(box):
+			return true
+	return false
+
+
+func _register_name(box: Rect2) -> bool:
+	if not _name_view.has_area():
+		return true
+	_name_boxes.append(box)
+	return _name_view.encloses(box)
+
+
 func draw_names(surface: CanvasItem, landmarks: Array, size: int, night := 0.0,
-		network: MetroNetwork = null) -> void:
-	var font := UiFonts.get_font()
+		network: MetroNetwork = null, sampling := 0.0) -> void:
+	_name_boxes.clear()
+	if size < 1:
+		return
+	var font := UiFonts.get_font(UiFonts.MEDIUM)
 	var occupied: Array[Rect2] = []
 	for pos in signs:
 		var pad := 25.0 * _weight
@@ -123,24 +151,28 @@ func draw_names(surface: CanvasItem, landmarks: Array, size: int, night := 0.0,
 		var pos := _origin + Vector2(row[0], row[1]) * _scale
 		var width := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 		var box := Rect2(pos - Vector2(width, size) / 2, Vector2(width, size)).grow(6.0)
+		if not _register_name(box):
+			continue
 		var protected_site := TerrainSurvey.index_at(pos, reserves) >= 0
 		if (protected_site and _scale.x < 0.9) or _busy(box, occupied, network):
 			continue
 		occupied.append(box)
 		var wet := TerrainSurvey.index_at(pos, water) >= 0
 		var high := TerrainSurvey.index_at(pos, hills) >= 0
-		var col := Color("#386473") if wet else (Color("#405E40") if high else Color("#60675E"))
-		var paper := WATER if wet else (HILL if high else Color("#F3EFE6"))
+		var col := Color("#265965") if wet else (Color("#405E40") if high else Color("#60675E"))
+		var paper := WATER if wet else (HILL if high else Color("#F8F5EC"))
 		if protected_site:
 			paper = Color("#FFF3E7")
 			col = Color("#853D2F")
 			surface.draw_colored_polygon(DrawUtil.rounded_rect(box.grow(1.0), 8.0), paper)
-		elif not wet and night >= 0.45:
-			col = Color("#ECF2E7")
-			paper = Color("#404D48")
-		var origin := pos + Vector2(-width * 0.5, (font.get_ascent(size) - font.get_descent(size)) * 0.5)
-		surface.draw_string_outline(font, origin, name, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 5, Color(paper, 0.83))
-		surface.draw_string(font, origin, name, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+		elif night >= 0.45:
+			col = Color("#DAF2F0")
+			paper = NIGHT_WATER if wet else Color("#173341")
+		var origin := pos + Vector2(-width * 0.5, size * 0.37)
+		surface.draw_string_outline(font, origin, name, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 5, Color(paper, 0.83),
+			TextServer.JUSTIFICATION_WORD_BOUND, TextServer.DIRECTION_AUTO, TextServer.ORIENTATION_HORIZONTAL, sampling)
+		surface.draw_string(font, origin, name, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col,
+			TextServer.JUSTIFICATION_WORD_BOUND, TextServer.DIRECTION_AUTO, TextServer.ORIENTATION_HORIZONTAL, sampling)
 
 
 func _busy(box: Rect2, occupied: Array[Rect2], network: MetroNetwork) -> bool:
@@ -156,6 +188,6 @@ func _busy(box: Rect2, occupied: Array[Rect2], network: MetroNetwork) -> bool:
 		var points := line.geometry.track().points
 		for i in range(points.size() - 1):
 			var closest := Geometry2D.get_closest_point_to_segment(box.get_center(), points[i], points[i + 1])
-			if box.grow(14.0).has_point(closest):
+			if box.grow(maxf(14.0, box.size.y * 0.36)).has_point(closest):
 				return true
 	return false

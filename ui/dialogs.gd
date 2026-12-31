@@ -1,102 +1,5 @@
-extends "res://ui/transit_panel.gd"
-## 选项、署名和复盘互斥，所有按钮使用绘制时的实际位置。
-var earned: Array[String] = []
-
-## 原有对话框以 2400 × 1200 为基准居中。竖窗按内容宽度放大，保留同一套操作区域。
-func _popup(width: float) -> void:
-	if narrow():
-		var k := minf(vp.x / width, vp.y / 1250.0)
-		region(vp * 0.5 - Vector2(1200, 600) * k, k)
-
-
-func _done() -> void:
-	if narrow():
-		finish_region()
-
-
-func settings(size: Vector2) -> void:
-	begin(size)
-	mask_screen()
-	_popup(1490)
-	fill(r(506, 34, 1388, 1132), PAPER, 32.0)
-	label(Loc.t("偏好与帮助", "Preferences") if h.preferences else Loc.t("设置", "Settings"), r(596, 72, 535, 85), 44)
-	button("page", r(1148, 72, 340, 86), Loc.t("常规设置", "General") if h.preferences else Loc.t("偏好与帮助", "Preferences"), false, 28)
-	var data: Dictionary = h.settings_values
-	var labels := ["", Loc.t("主音量", "Master volume"), Loc.t("音乐音量", "Music volume"),
-		Loc.t("全屏", "Full screen"), Loc.t("语言", "Language"), Loc.t("拖拽移站停留", "Hold to remove a stop"),
-		Loc.t("排行榜署名", "Leaderboard name"), Loc.t("高对比配色与线号", "High contrast and route IDs"),
-		Loc.t("动态配乐", "Adaptive music"), Loc.t("局内提示", "Play tips"),
-		Loc.t("城市事件 · 普通对局", "City events · regular runs")]
-	var values := ["", "%d%%" % roundi(data.master_volume * 100.0), "%d%%" % roundi(data.music_volume * 100.0),
-		_switch(data.fullscreen), "中文" if data.language == "zh" else "English",
-		"%.1f s" % data.station_remove_time, data.player_name if not Save.needs_player_name() else Loc.t("未设置 · 仅本地", "Local only"),
-		_switch(data.accessible_colors), _switch(data.adaptive_music), _switch(data.show_tips), _switch(data.city_events)]
-	button("row_0", r(1508, 72, 300, 86), Loc.t("返回", "Back") if h.mode_menu else Loc.t("继续", "Resume"), true, 30)
-	if h.preferences:
-		_preferences(data)
-		_done()
-		return
-	for i in range(1, labels.size()):
-		var y := 181.0 + 84.0 * (i - 1)
-		var row := r(580, y, 1240, 82)
-		var selected: bool = h.settings_index == i or row.has_point(mouse)
-		if selected:
-			fill(row, MINT, 16.0)
-		else:
-			rule(610, y + 82, 1790)
-		label(labels[i], r(612, y, 642, 86), 30, TEAL if selected else INK)
-		if i in [1, 2, 5]:
-			button("less_%d" % i, r(1320, y + 6, 108, 76), "−", false, 36)
-			button("more_%d" % i, r(1694, y + 6, 108, 76), "+", false, 34)
-			center(values[i], r(1436, y, 248, 88), 29)
-		else:
-			hits["row_%d" % i] = row
-			right(values[i], r(1268, y, 500, 86), 29, TEAL)
-	if not h.mode_menu:
-		button("row_11", r(594, 1050, 578, 82), Loc.t("重新开始", "Restart") if not Game.is_daily() else Loc.t("结束今日挑战", "End daily run"), h.settings_index == 11, 28, RED)
-		button("row_12", r(1200, 1050, 606, 82), Loc.t("保存并返回工坊", "Save to workshop") if Game.config.is_sandbox() else Loc.t("返回工坊", "Workshop") if Game.config.is_workshop() else Loc.t("保存并返回首页", "Save and exit") if Game.is_development() else Loc.t("返回首页", "Back to menu"), h.settings_index == 12, 28, INK)
-	else:
-		var status := Loc.t("离线模式 · 成绩保存在本机", "Offline · results stay on this device")
-		if Cloud.is_remote():
-			status = Loc.t("署名后可参与排名。可在偏好中关闭成绩上传。", "Set a name to rank. Turn off submissions in Preferences.") if data.submit_scores \
-				else Loc.t("成绩保存在本机。可在偏好中开启上传。", "Scores stay local. Enable submissions in Preferences.")
-		center(status, r(608, 1050, 1184, 76), 24, MUTED)
-	_done()
-
-
-func _preferences(data: Dictionary) -> void:
-	var labels := ["", Loc.t("界面字号", "Text size"), Loc.t("切出游戏时自动暂停", "Pause when out of focus"),
-		Loc.t("自动保存间隔 · 模拟时间", "Autosave · simulated time"), Loc.t("允许联网时上传署名成绩", "Share named scores when online"),
-		Loc.t("乘车指南", "Player guide"), Loc.t("本版更新", "What's new")]
-	var values := ["", "%d%%" % roundi(Profile.FONT_SCALES[data.font_step] * 100.0), _switch(data.pause_on_blur),
-		"%d s" % data.autosave_interval, _switch(data.submit_scores), Loc.t("查看", "Open"), "v" + Profile.RELEASE]
-	for i in range(1, labels.size()):
-		var y := 199.0 + 124.0 * (i - 1)
-		var row := r(580, y, 1240, 108)
-		var selected: bool = h.settings_index == i or row.has_point(mouse)
-		if selected:
-			fill(row, MINT, 16.0)
-		else:
-			rule(610, y + 112, 1790)
-		label(labels[i], r(612, y, 689, 108), 30, TEAL if selected else INK)
-		if i in [1, 3]:
-			button("less_%d" % i, r(1320, y + 8, 108, 92), "−", false, 36)
-			button("more_%d" % i, r(1694, y + 8, 108, 92), "+", false, 34)
-			center(values[i], r(1436, y, 248, 108), 29)
-		else:
-			hits["row_%d" % i] = row
-			right(values[i], r(1310, y, 458, 108), 29, TEAL)
-	var state := Loc.t("本机档案  ·  自动保存适用于发展模式、战役和沙盒。", "Local profile  ·  Autosave covers development, campaigns and sandbox.")
-	if Save.read_only:
-		state = Loc.t("档案版本较新，当前为只读。请升级游戏后再保存设置。", "Newer profile. Update the game to save preferences.")
-	elif Save.recovered:
-		state = Loc.t("已从上一次备份恢复档案。", "Profile recovered from the last backup.")
-	body(state, r(612, 979, 1170, 141), 26, RED if Save.read_only else MUTED)
-
-
-func _switch(enabled: bool) -> String:
-	return Loc.t("开启", "On") if enabled else Loc.t("关闭", "Off")
-
+extends "res://ui/preferences.gd"
+## 署名、商店和周奖励。
 
 func name_box(size: Vector2) -> void:
 	begin(size)
@@ -124,86 +27,6 @@ func name_box(size: Vector2) -> void:
 	_done()
 
 
-func result(size: Vector2) -> void:
-	begin(size)
-	mask_screen()
-	var sim: Simulation = h.simulation
-	var mission := sim.mission
-	var win := mission != null and mission.won
-	var timeout := mission != null and mission.timed_out
-	var accent := TEAL if win else RED
-	var title := Loc.t("调度完成", "Mission complete") if win else (Loc.t("时间已到", "Time is up") if timeout else Loc.t("车站过载", "Station overcrowded"))
-	_popup(1660)
-	fill(r(428, 140, 1544, 920), PAPER, 32.0)
-	button("atlas", r(1432, 155, 449, 66), Loc.t("建设回放与导出", "Replay & export"), false, 24)
-	label(h.map_name, r(518, 212, 840, 68), 32, MUTED)
-	label(title, r(514, 288, 1180, 134), 68, accent)
-	if mission != null:
-		stars(at(1600, 353), mission.stars, 43)
-	elif not Game.is_daily():
-		right(Loc.t("种子 %d", "Seed %d") % Game.run_seed, r(1310, 218, 572, 59), 26, MUTED)
-	rule(518, 454, 1882)
-	var entries := []
-	if mission != null:
-		entries = [[Loc.t("有效送达", "Valid trips"), "%d / %d" % [mission.progress, mission.spec.goal]],
-			[Loc.t("用时", "Time taken"), "%.1f s" % sim.elapsed],
-			[Loc.t("全网通车", "Connected"), "%d / 8 s" % mini(8, int(mission.stable))]]
-	else:
-		entries = [[Game.config.metric_label(), str(h.final_score)],
-			[Loc.t("最佳成绩", "Best"), str(maxi(h.best_score, h.final_score))],
-			[Loc.t("运营时长", "Time in service"), time_string(floorf(sim.elapsed))]]
-	for i in entries.size():
-		var x := 520 + i * 462
-		label(entries[i][0], r(x, 482, 424, 54), 25, MUTED)
-		label(entries[i][1], r(x, 539, 424, 88), 44)
-	fill(r(518, 652, 1364, 192), MINT if win else Color("#F4E8DC"), 18.0)
-	var issue := ""
-	var advice := ""
-	if win:
-		issue = Loc.t("全网通车，目标达成", "All stops linked and target reached")
-		advice = Loc.t("提前 %.1f 秒完成。最佳星级和用时已记录。", "Finished %.1fs early. Best stars and time saved.") % maxf(0, float(mission.spec.time) - sim.elapsed)
-		if mission.id in DispatchPuzzles.IDS and mission.stars < 3:
-			var deadline: int = mission.awards[mission.stars - 1]
-			advice = Loc.t("还差 %.1f 秒可得 %d 星。目标为 %d 秒内完成。", "Finish %.1fs sooner for %d stars. Target time %ds.") % [
-				ceilf((sim.elapsed - deadline) * 10.0 - 0.00001) / 10.0, mission.stars + 1, deadline]
-		if not earned.is_empty():
-			issue = Loc.t("成就达成  ·  ", "Earned  ·  ") + "   /   ".join(earned)
-		if mission.id == "workshop":
-			advice = Loc.t("已记录作者通关方案。分享前将复算建设过程与成绩。", "Author clear saved. Sharing rechecks your actions and score.") if Game.author_recorded else Loc.t("已完成挑战，可返回工坊。", "Cleared. Return to the workshop.") if Game.community_id != "" else Loc.t("已通关，操作记录过长或无法写入，请检查存储空间。", "Cleared. History is too large or could not be saved.")
-	elif timeout:
-		issue = mission.issue()
-		advice = mission.help()
-	elif not h.failure.is_empty():
-		var f: Dictionary = h.failure
-		var station := sim.network.station_by_id(f.station)
-		issue = "%s #%02d    %d / %d    ·    %s" % [Shape.landmark_name(station.shape), station.id + 1, f.queue, f.capacity, ServiceReport.diagnosis(f)]
-		advice = ServiceReport.advice(f)
-	else:
-		issue = Loc.t("本次运营已结束", "Service has ended")
-		advice = Loc.t("及时连接新站，给最忙的线路加车。", "Connect new stops and add capacity to busy routes.")
-	label(issue, r(555, 667, 1280, 65), 31, accent)
-	body(advice, r(555, 740, 1280, 96), 25, INK)
-	button("menu", r(518, 900, 428, 96), Loc.t("返回工坊", "Workshop") if Game.config.is_workshop() else Loc.t("返回选关", "Puzzles") if mission != null else Loc.t("返回首页", "Menu"))
-	if win and mission.id == "workshop" and Game.author_recorded:
-		button("share_puzzle", r(985,900,432,96), Loc.t("校验并分享", "Verify & share"), true, 28, TEAL)
-	if h.game_over_can_restart:
-		var has_next: bool = win and mission.id in DispatchPuzzles.IDS and mission.id != DispatchPuzzles.IDS.back()
-		if mission != null and mission.id in DispatchPuzzles.IDS and not sim.network.lines.is_empty():
-			var reuse := r(965, 155, 442, 66) if has_next else r(985, 900, 432, 96)
-			button("reuse", reuse, Loc.t("沿用线路再试", "Retry with routes"), false, 26)
-		if mission == null or has_next:
-			button("retry", r(985, 900, 432, 96), Loc.t("再试本关", "Replay") if has_next else Loc.t("同局重试", "Retry seed"))
-		if has_next:
-			button("next", r(1454, 900, 428, 96), Loc.t("下一关", "Next puzzle"), true)
-		elif mission != null:
-			button("retry", r(1454, 900, 428, 96), Loc.t("再试本关", "Replay"), true)
-		else:
-			button("new", r(1454, 900, 428, 96), Loc.t("新开一局", "New run"), true)
-	else:
-		right(Loc.t("每日挑战每天一次", "One daily run per day"), r(1020, 900, 860, 96), 26, MUTED)
-	_done()
-
-
 func _item_icon(id: String, pos: Vector2, scale: float) -> void:
 	h.draw_set_transform_matrix(_space * Transform2D(0.0, Vector2.ONE * scale, 0.0, pos))
 	if id == "line":
@@ -217,140 +40,239 @@ func _item_icon(id: String, pos: Vector2, scale: float) -> void:
 	h.draw_set_transform_matrix(_space)
 
 
+func _stock(id: String) -> int:
+	var sim: Simulation = h.simulation
+	if sim == null:
+		return 0
+	match id:
+		"train": return sim.inventory_trains
+		"express": return sim.inventory_high_speed
+		"carriage": return sim.inventory_carriages
+		"interchange": return sim.inventory_interchanges
+		"line": return sim.network.available_lines()
+		"bridge": return sim.network.available_bridges()
+		"tunnel": return sim.network.available_tunnels()
+	return 0
+
+
 func shop(size: Vector2) -> void:
 	begin(size)
 	mask_screen()
+	var tall := narrow()
 	var items := ShopCatalog.items(h.level)
-	var columns := 4 if items.size() > 6 else 3
-	var pitch := 1857.0 / columns
-	var compact := narrow()
-	var title := Loc.t("资源商店", "Resource shop")
-	var balance := Loc.t("可用  %d 金币", "Available  %d coins") % h.coins
-	var foot := 1003.0
-	if compact:
-		columns = 2
-		pitch = 578.0
-		foot = 285.0 + 354 * ceili(items.size() / 2.0)
-		fit_region(Vector2(1260, foot + 222))
-		fill(r(21, 20, 1218, foot + 181), PAPER, 30)
-		label(title, r(68, 58, 758, 94), 47)
-		right(balance, r(404, 165, 786, 82), 32, TEAL)
-		h._shop_close_rect = r(895, 60, 296, 94)
-	else:
-		fill(r(204, 78, 1992, 1044), PAPER, 30.0)
-		label(title, r(283, 132, 780, 100), 47)
-		right(balance, r(1200, 145, 560, 76), 32, TEAL)
-		h._shop_close_rect = r(1820, 137, 290, 90)
-	button("close", h._shop_close_rect, Loc.t("返回地图", "Back"), true, 28, INK)
-	h._shop_close_rect = _space * (h._shop_close_rect as Rect2)
-	var width := pitch - 25.0
+	var columns := 2 if tall else (4 if items.size() > 6 else 3)
+	var rows := ceili(float(items.size()) / columns)
+	var pitch := 415.0 if tall else 466.0
+	var y := 222.0 if tall else 194.0
+	var end := 937.0 if tall else 2300.0
+	var x := 43.0 if tall else 100.0
+	var foot := y + pitch * rows
+	var height := foot + (132 if tall else 115)
+	rail_layout(Vector2(2400, height+56), Vector2(980, height+28))
+	fill(r(x-31, 14, end-x+62, height), PAPER, 29)
+	glyph("coin", at(x + 41, 92 if tall else 103), 68, TEAL)
+	face(Loc.t("资源商店", "Resource shop"), r(x+103, 40, 488 if tall else 695, 101 if tall else 122), 47)
+	var available: int = h.simulation.coins - h.simulation.reserved_refund
+	var message := Loc.t("可用余额  %d", "Available  %d") % available
+	var money := r(x+8, 134, 865, 76) if tall else r(854, 59, 1042, 94)
+	if h.simulation.reserved_refund > 0:
+		message += Loc.t("    已预留 %d", "    Reserved %d") % h.simulation.reserved_refund
+	face(message, money, 34 if tall else 40, TEAL, true, HORIZONTAL_ALIGNMENT_LEFT if tall else HORIZONTAL_ALIGNMENT_RIGHT)
+	var close := r(end-269, 39, 269, 110) if tall else r(end-319, 48, 319, 113)
+	tab_button("close", close, Loc.t("返回地图", "Back to map"), true, 33)
+	h._shop_close_rect = _space * close
 	h._shop_item_rects.clear()
-	for i in items.size():
-		var item: Dictionary = items[i]
-		var count := int(h.shop_purchase_counts.get(item.id, 0))
-		var price := ShopCatalog.price_for(item.id, count)
-		var next_price := ShopCatalog.price_hint(item.id, count)
-		var available: bool = h.coins >= price
-		var x := (64.0 if compact else 282.0) + pitch * (i % columns)
-		var y := 285.0 + 354 * (i / columns)
-		var card := r(x, y, width, 328)
-		h._shop_item_rects.append(_space * card)
-		fill(card, MINT if available and card.has_point(mouse) else WHITE, 20.0, TEAL if available else FAINT)
-		_item_icon(item.kind, at(x + 72, y + 72), 1.48)
-		label(item.title, r(x + 136, y + 28, width - 163, 84), 35)
-		body(item.desc, r(x + 38, y + 128, width - 76, 92), 23)
-		var action := Loc.t("购买  %d", "Buy  %d") if available else Loc.t("还差  %d", "Need  %d")
-		var caption := Loc.t("下次  %d", "Next  %d") % next_price if available else Loc.t("售价  %d", "Price  %d") % price
-		label(caption, r(x + 39, y + 231, width * 0.46 - 42, 72), 24, MUTED)
-		button("buy_" + item.id, r(x + width * 0.48, y + 222, width * 0.52 - 32, 78), action % (price if available else price - int(h.coins)), available, 26)
-	if items.size() == 7:
-		var x := 64.0 + pitch if compact else 282.0 + pitch * 3
-		var y := foot - 354 if compact else 639.0
-		var net: MetroNetwork = h.simulation.network
-		fill(r(x, y + 0, width, 328), MINT, 20.0)
-		label(Loc.t("可用工程", "Available"), r(x + 38, y + 27, width - 76, 67), 29, TEAL)
-		label(Loc.t("桥梁  %d    隧道  %d", "Bridges  %d    Tunnels  %d") % [net.available_bridges(), net.available_tunnels()],
-			r(x + 38, y + 105, width - 76, 69), 28)
-		body(Loc.t("过水用桥，穿山用隧道。拆除对应区间即可回收。", "Bridge water and tunnel through hills. Remove a crossing to reuse it."),
-			r(x + 38, y + 184, width - 76, 117), 23, MUTED)
-	body(Loc.t("点击卡片购买并入库。同一商品每次加价为初始价格的 25%。", "Select an item to buy it. Each repeat purchase adds 25% of the base price."),
-		r(70, foot + 12, 1118, 154) if compact else r(286, 1018, 1816, 92), 24, MUTED)
-	_done()
+	var gap := 14.0 if tall else 24.0
+	var span := (end-x+gap) / columns
+	for i in rows*columns:
+		var box := r(x + (i % columns)*span, y + floori(float(i)/columns)*pitch, span-gap, pitch-gap)
+		if i < items.size():
+			_shop_card(items[i], box, available, tall)
+		else:
+			_engineering_note(box)
+	var note := Loc.t("同一资源每买一次，下次加收基础价的 25%。", "Each purchase raises that item’s price by 25% of its base price.")
+	if h.shop_feedback != "":
+		note = h.shop_feedback
+	glyph("info" if h.shop_feedback == "" else "check", at(x+31,foot+57),46,TEAL)
+	face(note,r(x+77,foot+6,end-x-95,97),29, MUTED if h.shop_feedback == "" else TEAL, false)
+	focus_frame()
+	finish_region()
+
+
+func _shop_card(item: Dictionary, box: Rect2, balance: int, tall: bool) -> void:
+	var x := box.position.x
+	var y := box.position.y
+	var w := box.size.x
+	var count: int = h.simulation.shop_purchases.get(item.id, 0)
+	var price := ShopCatalog.price_for(item.id, count)
+	var after := balance-price
+	var key := "buy_" + String(item.id)
+	var buy := Rect2(x+21, box.end.y-138, w-42, 119)
+	# 只有带价格的按钮扣款。阅读说明、比较库存和浏览差额时不会误购。
+	h._shop_item_rects.append(_space * buy)
+	var over := buy.has_point(mouse) or focus_key == key
+	fill(box, WHITE, 20, TEAL if over and after >= 0 else FAINT, 3 if over else 2)
+	_item_icon(item.kind, Vector2(x+62,y+65), 1.42)
+	face(item.title,Rect2(x+119,y+17,w-146,91),39)
+	paragraph(item.desc, Rect2(x+31,y+116,w-60,78),27)
+	var held := Loc.t("可用 %d", "Stock %d") % _stock(item.id)
+	var left := Loc.t("购后余 %d", "%d left") % after if after >= 0 else Loc.t("还差 %d", "Need %d more") % -after
+	var line_y := box.end.y - (209 if tall else 223)
+	face(held, Rect2(x+29,line_y,0.43*w-23,65),29,INK,false)
+	trailing(left, Rect2(x+0.43*w,line_y,0.57*w-28,65),29,TEAL if after >= 0 else RED,true)
+	hits[key] = buy
+	fill(buy, (INK if over else TEAL) if after >= 0 else PAPER,16, FAINT if after < 0 else Color.TRANSPARENT)
+	var tint := WHITE if after >= 0 else MUTED
+	face(Loc.t("购买", "Buy") if after >= 0 else Loc.t("售价", "Price"), buy.grow_individual(-30,0,-buy.size.x*0.54,0),32,tint)
+	glyph("coin", Vector2(buy.end.x-buy.size.x*0.42, buy.get_center().y),41,BRIGHT if after >= 0 else MUTED)
+	trailing(str(price), buy.grow_individual(-buy.size.x*0.65,0,-27,0),37,tint,true)
+
+
+func _engineering_note(box: Rect2) -> void:
+	var x := box.position.x + 36
+	var y := box.position.y
+	var w := box.size.x - 72
+	fill(box, INK, 21)
+	for i in 2:
+		var id := "bridge" if i == 0 else "tunnel"
+		var title := Loc.t("可用桥梁", "Bridges") if i == 0 else Loc.t("可用隧道", "Tunnels")
+		var cy := y + 79 + i*91
+		glyph("bridge" if i == 0 else "hill", Vector2(x+27,cy),51,BRIGHT)
+		face(title,Rect2(x+77,cy-39,w-172,78),32,WHITE)
+		trailing(str(_stock(id)),Rect2(x+w-84,cy-39,84,78),38,WHITE,true)
+	rule(x,y+234,x+w,DEEP.lightened(0.20))
+	paragraph(Loc.t("过水用桥，穿山用隧道。拆掉对应区间即可回收。", "Use bridges for water and tunnels for hills. Remove a crossing to reuse its kit."), Rect2(x,y+266,w,box.size.y-280),28,LIGHT)
 
 
 func reward(size: Vector2) -> void:
 	begin(size)
 	mask_screen()
 	var count: int = h.week_cards.size()
-	var extra := 462 * maxi(0, count - 1) if narrow() else 0
-	if narrow():
-		fit_region(Vector2(886, 861 + extra))
-		origin = Vector2(-757, -170)
-	fill(r(804, 220, 792, 760 + extra) if narrow() else r(426, 220, 1548, 760), PAPER, 32.0)
-	var title: String = h.reward_title if h.reward_title != "" else Loc.t("第 %d 周 · 选择升级", "Week %d · Choose an upgrade") % h.week
-	center(title, r(846, 270, 708, 98) if narrow() else r(496, 270, 1408, 98), 45)
+	var tall := narrow()
+	var across := 1 if tall else maxi(1,count)
+	var rows := maxi(1,count) if tall else 1
+	var w := 850.0 if tall else 824.0*across+92.0
+	var foot := 218.0+rows*564.0
+	modal_layout(Vector2(w,foot+130),36 if tall else 94)
+	fill(r(0,0,w,foot+130),PAPER,30)
+	var title: String = h.reward_title if h.reward_title != "" else Loc.t("第 %d 周  ·  选择升级", "Week %d  ·  Choose an upgrade") % h.week
+	glyph("award",at(99,107),82,TEAL)
+	face(title,r(187,42,w-239,130),46)
+	rule(49,187,w-49)
 	h._card_rects.clear()
 	for i in count:
-		var x := 858.0 if narrow() else (1200.0 - count * 720 / 2) + 720.0 * i + 18.0
-		var y := 423 + (462 * i if narrow() else 0)
+		var x := 48.0 if tall else 61.0+i*824
+		var y := 218.0 + (i*564 if tall else 0)
+		var width := w-96 if tall else 794.0
 		var card: Dictionary = h.week_cards[i]
-		var rect := r(x, y, 684, 436)
+		var rect := r(x,y,width,538)
+		var key := "select_%d" % i
 		h._card_rects.append(_space * rect)
-		var over := rect.has_point(mouse)
-		fill(rect, MINT if over else WHITE, 22.0, TEAL if over else FAINT, 3)
-		_item_icon(card.id, at(x + 95, y + 99), 2.0)
-		label(card.title, r(x + 188, y + 48, 440, 96), 38)
-		body(card.desc, r(x + 52, y + 172, 580, 132), 26, INK)
-		button("select_%d" % i, r(x + 52, y + 314, 580, 80), Loc.t("选择  %d", "Choose  %d") % (i + 1), true, 27, TEAL)
-	center(Loc.t("选择后继续运营", "Service resumes after your choice"), r(853, 882 + extra, 694, 64) if narrow() else r(510, 882, 1380, 64), 24, MUTED)
-	_done()
+		var over := rect.has_point(mouse) or focus_key == key
+		fill(rect, MINT if over else WHITE, 23, TEAL if over else FAINT)
+		_item_icon(card.id,at(x+100,y+107),2.25)
+		face(card.title,r(x+201,y+38,width-255,86),43)
+		var stock := Loc.t("可用  %d  →  %d", "Stock  %d  →  %d") % [_stock(card.id), _stock(card.id)+1]
+		face(stock,r(x+201,y+125,width-252,65),31,TEAL)
+		paragraph(card.desc,r(x+49,y+224,width-98,134),32,INK)
+		action_button(key,r(x+35,y+384,width-70,120),Loc.t("领取  %d","Choose  %d") % (i+1),false,35)
+	mid(Loc.t("选择后继续运营", "Service resumes after your choice"),r(27,foot+3,w-54,92),29,MUTED,false)
+	focus_frame()
+	finish_region()
 
 
 func lesson(size: Vector2) -> void:
 	begin(size)
+	if h.tutorial_complete:
+		_graduation()
+		return
+	if h.week_modal or h.settings_menu:
+		return
 	var canvas: Transform2D = h.get_viewport().get_canvas_transform()
-	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() / 260.0)
+	var k: float = h.controls.toolbar_space(size).get_scale().x
+	var pulse := 1.0 if h.reduce_motion else 0.5 + 0.5 * sin(h.ui_time * 4.3)
 	if h.tutorial_step in [2, 3, 9]:
 		var item := "carriage" if h.tutorial_step == 3 else "train"
 		if h._stock_rects.has(item):
 			var rect: Rect2 = h._stock_rects[item]
-			fill(rect.grow(-4), Color(TEAL, 0.06), 12.0, Color(TEAL, 0.55 + pulse * 0.45), 4.0)
+			fill(rect.grow(-4), Color(TEAL, 0.06), 13*k, Color(TEAL, 0.55+pulse*0.45), 6*k)
+			var tip := Vector2(rect.get_center().x, rect.position.y-33*k)
+			_pointer(tip, Vector2.DOWN, 20*k, TEAL)
+	var radius := maxf(36*k, 24*canvas.get_scale().x)
+	var guide := BRIGHT if h.is_night else TEAL
+	var points: Array[Vector2] = []
 	for world_pos in h.tutorial_highlights:
 		var screen_pos: Vector2 = canvas * world_pos
-		h.draw_arc(screen_pos, 42.0 + pulse * 7.0, 0.0, TAU, 48, Color(RED, 0.31 + pulse * 0.25), 7.0, true)
-		h.draw_arc(screen_pos, 42.0 + pulse * 7.0, 0.0, TAU, 48, RED, 2.0, true)
-	if h.tutorial_complete:
-		mask_screen()
-		_popup(1396)
-		fill(r(552, 262, 1296, 676), PAPER, 24.0)
-		label(Loc.t("教程完成", "Tutorial complete"), r(628, 346, 1134, 106), 49, TEAL)
-		body(Loc.t("你已掌握画线、调车、拆站、环线、过河与换乘。现在可以去城市里试试自己的调度方案了。", "You have learned to build routes, dispatch trains, edit stops, close loops and plan transfers. Try your own network in a city."), r(628, 503, 1134, 205), 30)
-		h._tutorial_menu_rect = r(628, 751, 526, 96)
-		h._tutorial_start_rect = r(1200, 751, 564, 96)
-		button("menu", h._tutorial_menu_rect, Loc.t("返回首页", "Menu"))
-		button("start", h._tutorial_start_rect, Loc.t("开始经典模式", "Start Classic"), true)
-		h._tutorial_menu_rect = _space * (h._tutorial_menu_rect as Rect2)
-		h._tutorial_start_rect = _space * (h._tutorial_start_rect as Rect2)
-		_done()
+		points.append(screen_pos)
+		h.draw_arc(screen_pos, radius+7*pulse*k, 0, TAU, 56, Color(guide,0.47+0.34*pulse),5.5*k,true)
+	var editor: LineEditor = h.controls.editor
+	if editor == null or editor.is_busy():
 		return
-	var x := vp.x * 0.5 - 462
-	if narrow():
-		var k := minf(vp.x / 1120, (vp.y - 1080) / 790)
-		region(Vector2(vp.x * 0.5 - 462 * k, 218 * k), k)
-		x = 0
-	var box := Rect2(x, 24, 924, 256)
-	fill(box, Color(WHITE, 0.98), 21.0, FAINT)
-	label("%02d / %02d" % [h.tutorial_step + 1, h.tutorial_total], Rect2(x + 26, 42, 152, 66), 22, TEAL)
-	center(h.tutorial_title, Rect2(x + 188, 39, 540, 72), 29)
-	h._tutorial_skip_rect = Rect2(x + 754, 40, 144, 70)
-	button("skip", h._tutorial_skip_rect, Loc.t("跳过", "Skip"), false, 24)
-	center(h.tutorial_body, Rect2(x + 32, 120, 860, 65), 26)
-	center(h.tutorial_hint, Rect2(x + 32, 192, 860, 54), 22, MUTED)
-	var progress := float(h.tutorial_step + 1) / float(maxi(h.tutorial_total, 1))
-	fill(Rect2(x + 32, 261, 860, 6), FAINT, 3.0)
-	fill(Rect2(x + 32, 261, 860 * progress, 6), TEAL, 3.0)
-	h._tutorial_skip_rect = _space * (h._tutorial_skip_rect as Rect2)
-	_done()
+	if h.tutorial_step == 0 and points.size() == 2:
+		_gesture(points[0], points[1], radius, k)
+	elif h.tutorial_step == 8 and points.size() == 2:
+		_gesture(points[1], points[0], radius, k)
+	elif h.tutorial_step in [1,7] and points.size() == 1 and not h.network.lines.is_empty():
+		var line: MetroLine = h.network.lines[0]
+		if not line.is_loop and line.stops.size() >= 2:
+			var handle := canvas * editor._handle_world_position(line, false)
+			h.draw_arc(handle, radius*0.61,0,TAU,40,guide,4*k,true)
+			_gesture(handle, points[0], radius, k, true)
+
+
+func _pointer(tip: Vector2, dir: Vector2, length: float, tint: Color) -> void:
+	var back := tip - dir*length
+	var side := dir.orthogonal() * length * 0.68
+	h.draw_colored_polygon(PackedVector2Array([back+side, tip, back-side]),tint)
+
+
+func _gesture(a: Vector2, b: Vector2, radius: float, k: float, handle := false) -> void:
+	var dir := a.direction_to(b)
+	var p := a + dir*(radius*(0.76 if handle else 1.22)+9*k)
+	var q := b - dir*(radius*1.24+10*k)
+	if (q-p).dot(dir) < 85*k:
+		return
+	var guide := BRIGHT if h.is_night else TEAL
+	h.draw_dashed_line(p, q-dir*16*k, Color(guide,0.93 if h.is_night else 0.79),5.8*k,19*k,true,true)
+	_pointer(q, dir, 28*k, guide)
+	if not h.reduce_motion:
+		var phase := fmod(float(h.ui_time)*0.58,1.0)
+		var pos := p.lerp(q-dir*28*k,smoothstep(0.12,0.91,phase))
+		h.draw_circle(pos,15*k,WHITE,true,-1,true)
+		h.draw_circle(pos,10*k,guide,true,-1,true)
+	if h.tutorial_step == 0:
+		var size := Vector2(192 if narrow() else 183,73)*k
+		for i in 2:
+			var label_pos := (a if i == 0 else b)-Vector2(size.x*0.5,radius+size.y+34*k)
+			var rect := Rect2(label_pos,size)
+			fill(rect,INK if i == 0 else TEAL,16*k,Color(WHITE,0.7) if h.is_night else Color.TRANSPARENT,2.0*k)
+			_pointer(rect.get_center()+Vector2(0,size.y/2+13*k),Vector2.DOWN,16*k,INK if i == 0 else TEAL)
+			mid(Loc.t("按住","Hold") if i == 0 else Loc.t("松开","Release"),rect.grow(-6*k),roundi(33*k),WHITE)
+
+
+func _graduation() -> void:
+	mask_screen()
+	var tall := narrow()
+	var w := 896 if tall else 1390
+	modal_layout(Vector2(w,1240 if tall else 878),33 if tall else 121)
+	fill(r(0,0,w,1240 if tall else 878),PAPER,36)
+	var cx := w*0.5
+	var y := 151 if tall else 133
+	h.draw_line(Vector2(104,y),Vector2(w-104,y),FAINT,7,true)
+	for i in 2:
+		station_icon(Vector2(104+i*(w-208),y),i,22,TEAL)
+	h.draw_circle(Vector2(cx,y),82,INK,true,-1,true)
+	glyph("award",Vector2(cx,y),91,BRIGHT)
+	mid(Loc.t("第一班车已抵达", "First service complete"),r(49,y+112,w-98,114),57)
+	mid(Loc.t("完成全部 %d 步教学", "All %d lessons completed") % h.tutorial_total,r(54,y+235,w-108,73),35,TEAL)
+	paragraph(Loc.t("你已经画出环线、接通两岸并完成换乘。接下来，试着在一座不断生长的城市里维持运营。随时可以从大厅重温教程。", "You built a loop and carried a rider across the river with a transfer. Try running a growing city. You can replay the tutorial from the lobby."),
+		r(86,y+365,w-172,262 if tall else 161),34,INK)
+	tab_button("menu",r(58,1050,w-116,128) if tall else r(84,687,531,120),Loc.t("返回大厅","Lobby"),false,35)
+	action_button("start",r(58,892,w-116,128) if tall else r(649,687,654,120),Loc.t("开始经典模式","Start Classic"),false,35)
+	focus_frame()
+	finish_region()
+	h._tutorial_menu_rect = hits.menu
+	h._tutorial_start_rect = hits.start
 
 
 func cancel_line(size: Vector2) -> void:
