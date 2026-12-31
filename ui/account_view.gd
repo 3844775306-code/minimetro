@@ -293,6 +293,20 @@ func _submitted(_value: String, _field_id: String) -> void:
 func _choose(_id: String) -> void:
 	pass
 
+
+## Android 关闭系统动画时，旧输入框发出的隐藏请求可能晚于新输入框的显示请求。
+## 仅在表单内转移焦点时沿用输入法窗口，离开表单仍按正常流程收起键盘。
+func _focus_field(target: LineEdit) -> void:
+	var previous := get_viewport().gui_get_focus_owner() as LineEdit
+	if OS.has_feature("android") and previous != null and previous != target \
+			and previous.get_parent() == board and previous.virtual_keyboard_enabled:
+		previous.virtual_keyboard_enabled = false
+		target.grab_focus()
+		previous.virtual_keyboard_enabled = true
+		return
+	target.grab_focus()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		var focus := get_viewport().gui_get_focus_owner()
@@ -331,6 +345,11 @@ func handle(event: InputEvent) -> void:
 		_last_pointer = mouse.position
 		if not mouse.pressed:
 			_finger = -1
+		elif OS.has_feature("android") and vp.gui_get_focus_owner() is LineEdit:
+			for field: LineEdit in fields.values():
+				if field.editable and field.get_global_rect().has_point(mouse.position):
+					_focus_field(field)
+					break
 		vp.push_input(mouse, true)
 	elif event is InputEventScreenDrag:
 		vp.set_input_as_handled()

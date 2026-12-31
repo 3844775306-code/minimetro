@@ -233,11 +233,11 @@ func _submitted(_text: String, id: String) -> void:
 		return
 	if id == "email":
 		if page == "login":
-			fields.password.grab_focus()
+			_focus_field(fields.password)
 		else:
 			buttons.send.grab_focus()
 	elif id == "code":
-		fields.password.grab_focus()
+		_focus_field(fields.password)
 	elif page != "delete":
 		_choose("submit")
 

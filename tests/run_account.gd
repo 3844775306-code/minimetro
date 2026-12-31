@@ -60,8 +60,19 @@ func _exercise() -> void:
 	await _frames()
 	h.check(main.hud.departures.page == "", "输入时不触发游戏快捷键")
 	panel.fields.email.text = EMAIL
+	h.check(panel.fields.email.virtual_keyboard_type == LineEdit.KEYBOARD_TYPE_EMAIL_ADDRESS, "邮箱键盘")
+	await _click(panel.fields.code.get_global_rect().get_center(), true)
+	h.check(panel.fields.code.has_focus() and panel.fields.code.virtual_keyboard_type == LineEdit.KEYBOARD_TYPE_NUMBER, "触摸切换数字键盘")
+	panel.fields.code.text = "1234567"
+	h.check(panel.fields.code.text == "123456", "验证码限六位")
+	_key(KEY_ENTER)
+	await _frames()
+	h.check(panel.fields.password.has_focus() and panel.fields.password.virtual_keyboard_type == LineEdit.KEYBOARD_TYPE_PASSWORD, "回车转入密码框")
+	for field in ["email", "code", "password"]:
+		await _click(panel.fields[field].get_global_rect().get_center(), true)
+		h.check(panel.fields[field].has_focus() and panel.fields[field].virtual_keyboard_enabled, "连续切换保留键盘 "+field)
+	h.check(panel.fields.email.text == EMAIL and panel.fields.code.text == "123456", "来回切换保留输入")
 	panel.fields.password.text = SAMPLE
-	panel.fields.password.grab_focus()
 	panel.fields.password.secret = false
 	for window_size in [Vector2i(844,390), Vector2i(390,844)]:
 		root.size = window_size
