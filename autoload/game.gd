@@ -91,7 +91,9 @@ func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
 
 	city_id = pending_city if pending_city != "" else CityMaps.default_city_id()
 	pending_city = ""
-	if config.is_daily():
+	if config.is_challenge():
+		city_id = config.event.city
+	elif config.is_daily():
 		city_id = CityMaps.daily_city(daily_date).id
 	if config.is_workshop():
 		if design.is_empty() or design.puzzle != config.is_puzzle():
@@ -106,7 +108,9 @@ func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
 	if config.is_daily() and is_inside_tree() and has_node("/root/Save"):
 		get_node("/root/Save").mark_daily_attempt(daily_date)
 
-	if config.is_campaign():
+	if config.is_challenge():
+		run_seed = config.event.seed
+	elif config.is_campaign():
 		run_seed = 72031 + preload("res://data/campaigns.gd").CITIES.keys().find(city.id)
 	elif config.is_puzzle():
 		run_seed = 48201 + DispatchPuzzles.IDS.find(config.puzzle_id())
@@ -135,6 +139,8 @@ func start_run(p_seed: int = 0, p_mode: int = -1) -> void:
 		level.development_mode = true
 		level.urban = true
 		level.start_coins = 50 if config.manager else 30
+	if config.is_challenge():
+		preload("res://data/live_dispatch.gd").configure(level, config.event)
 	if config.is_campaign():
 		preload("res://data/campaigns.gd").configure(level)
 	if config.manager:
@@ -210,4 +216,6 @@ func score_value(sim: Simulation) -> int:
 		return sim.endless_best_value()
 	if config.is_development():
 		return sim.coins_earned
+	if config.is_challenge():
+		return sim.delivered
 	return sim.score

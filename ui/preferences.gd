@@ -30,6 +30,8 @@ func _leave() -> void:
 		elif Game.config.is_sandbox():
 			detail = Loc.t("本次沙盒进度将保存到工坊。", "Your sandbox progress will be saved in the workshop.")
 		cta = Loc.t("保存并离开", "Save and leave")
+	elif Game.config.is_challenge():
+		detail = Loc.t("提前结束不会记录成绩。活动期间可以再次参加。","Leaving early discards this attempt. Rejoin while the event is live.")
 	elif Game.is_daily():
 		detail = Loc.t("结束后会记录本局成绩，今天不能再次挑战。", "Your score will be recorded. You cannot play today’s challenge again.")
 	elif Game.is_puzzle():
@@ -225,7 +227,9 @@ func _settings_footer(left: float, end: float, tall: bool) -> void:
 	var leave := Loc.t("保存并离开", "Save & leave") if h.leave_saves else Loc.t("结束本局", "End run")
 	var start := left if tall else 660.0
 	var split := (start+end)*0.5
-	if not Game.is_daily():
+	if Game.config.is_challenge():
+		leave = Loc.t("退出城市挑战","Leave challenge")
+	elif not Game.is_daily():
 		tab_button("row_11", r(start, y, split-start-12, 112), restart, false, 33)
 		start = split+12
 	else:

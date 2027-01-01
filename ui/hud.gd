@@ -71,6 +71,7 @@ var failure := {}
 var ending_focus := false
 var final_score := 0
 var game_over_can_restart := true
+var event_write_failed := false
 var dialogs := preload("res://ui/dialogs.gd").new(self)
 var reports := preload("res://ui/reports.gd").new(self)
 

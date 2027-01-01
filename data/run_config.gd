@@ -8,6 +8,8 @@ var endless := false
 var manager := false
 ## "" / "daily" / "tutorial" / "puzzle_<id>"
 var special := ""
+## 仅保存在开局快照，外部模式键和普通存档不能创建限时活动。
+var event := {}
 
 
 func _init(p_base: String = "classic", p_endless: bool = false,
@@ -32,6 +34,16 @@ static func campaign() -> RunConfig:
 
 func is_campaign() -> bool:
 	return special == "campaign"
+
+
+static func challenge(item: Dictionary) -> RunConfig:
+	var cfg := RunConfig.new("classic", false, false, "challenge")
+	cfg.event = item.duplicate(true)
+	return cfg
+
+
+func is_challenge() -> bool:
+	return special == "challenge" and not event.is_empty()
 
 
 static func daily() -> RunConfig:
@@ -98,7 +110,9 @@ static func from_legacy_mode(kind: int) -> RunConfig:
 
 
 func duplicate_config() -> RunConfig:
-	return RunConfig.new(base, endless, manager, special)
+	var copy := RunConfig.new(base, endless, manager, special)
+	copy.event = event.duplicate(true)
+	return copy
 
 
 func key() -> String:
@@ -121,6 +135,8 @@ func key() -> String:
 
 
 func title() -> String:
+	if is_challenge():
+		return Loc.t("城市挑战", "City challenge")
 	if is_campaign():
 		return Loc.t("城市战役", "City campaign")
 	if is_sandbox():

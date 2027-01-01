@@ -1,6 +1,6 @@
 # 织轨账号与隐私
 
-[在线游玩](https://3844775306-code.github.io/minimetro/play.html) · [下载正式版](https://github.com/3844775306-code/minimetro/releases/tag/v1.1.0) · [English](#account-and-privacy)
+[在线游玩](https://3844775306-code.github.io/minimetro/play.html) · [下载正式版](https://github.com/3844775306-code/minimetro/releases/tag/v1.2.0) · [English](#account-and-privacy)
 
 **不注册也可以玩。** 绑定邮箱后，可以用同一账号在 Windows、Android 和浏览器之间手动合并游戏纪录。即使断网，仍可继续玩本机的对局。
 
@@ -46,6 +46,8 @@
 
 ## 数据如何使用
 
+- 大厅「调度公告」使用独立的只读请求。打开、刷新或开始挑战时才获取排期。请求不带邮箱、账号会话、存档或分组。网络服务商仍会处理建立连接所需的网络信息。分组与活动最佳成绩留在本机，清除站点或应用数据可能移除它们。
+- 私有调度台只展示汇总数据，包括现有账号的绑定日期分布、最近同步日期、会话和请求总数、已合并的城市与关卡纪录分布。调度台不显示单个账号的邮箱、票据或存档。没有全体玩家的实时在线人数或关卡尝试数据。
 - 游戏启动和普通游玩无需联系账号服务。主动打开已记住登录的账号页时，游戏会核对会话。请求验证码、绑定、登录、重置、合并、退出和注销时会连接服务。
 - 邮箱地址用于匹配账号、按需投递验证码。账号库保存带密钥的地址摘要、打码提示、带盐的密码校验值、会话摘要和时间信息。合并时仅传上述内置数字纪录。账号库不保存完整邮箱、明文密码或明文票据。验证码只在内存中按摘要校验。
 - 账号服务通过加密连接接收请求。Windows 和 Android 直接连接账号服务，网页版通过 Supabase 的 HTTPS 网关转发。网关需要处理请求内容，限流表只保存各类请求的分钟计数。发信服务需要处理收件地址和邮件内容。
@@ -63,5 +65,7 @@ Choose **Merge records** on the original device, then sign in on the other devic
 If a connection drops while linking, try signing in with the password you just set. The account may already exist.
 
 Sessions last up to 12 hours by default. Remembering a session stores a ticket and expiry locally for up to 30 days. Only do this on a private device. **Forgot password?** sends a reset code to a linked address and a successful reset revokes all sessions. **Sign out** removes the local ticket. Offline sign-out cannot confirm remote revocation. **Delete** requires the game password and permanently removes the account, its cloud records and sessions. Local progress remains.
+
+Dispatch is a separate read-only feed. Opening, refreshing or joining requests the current schedule without an email, account session, saved game or group identifier. Providers still process the network connection. Challenge records and the rollout group stay local. The private console shows aggregate counts and distributions of merged records. It has no individual account view.
 
 Account requests use HTTPS. Native clients contact the account service directly. The web version uses a Supabase gateway to forward requests. Its quota table holds aggregate minute counts. The mail provider handles the recipient address and message. The account database keeps a keyed address digest, masked hint, salted password verifier, session digests, timestamps and any records you choose to merge. Codes are verified in memory. Rate limits use keyed digests for a rolling hour and expired entries are cleaned up on later requests. Provider logs can follow separate retention policies. Never share tickets, passwords or codes.

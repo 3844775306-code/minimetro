@@ -48,6 +48,9 @@ var screen_size := Vector2(2400.0, 1200.0)
 var paused: bool = false
 var auto_spawn: bool = true
 var is_over: bool = false
+## 活动以模拟秒为准，暂停与倍速沿用同一时钟。
+var challenge_limit := 0
+var challenge_target := 0
 
 var score: int = 0
 var delivered: int = 0
@@ -309,6 +312,11 @@ func tick(dt: float) -> void:
 		story.ferry(self, dt)
 	_update_stations(dt)
 	if is_over:
+		return
+	if challenge_limit > 0 and elapsed + 0.000001 >= challenge_limit:
+		is_over = true
+		elapsed = float(challenge_limit)
+		game_over.emit(null)
 		return
 	if mission != null:
 		mission.tick(self, dt)

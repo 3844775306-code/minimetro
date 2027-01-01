@@ -32,6 +32,9 @@ var editor: LineEditor = null
 var heat_layer := preload("res://view/flow_heat.gd").new()
 var hud: Hud = null
 var account := preload("res://ui/account_panel.gd").new()
+var bulletin := preload("res://ui/dispatch_panel.gd").new()
+var _event_best := 0
+const Dispatch := preload("res://data/live_dispatch.gd")
 var camera: Camera2D = null
 var _shot_path := ""
 var _shot_delay := 0.45
@@ -115,6 +118,9 @@ func _ready() -> void:
 			Game.saved_draft = {}
 			hud.community.open(Game.community_id)
 			Game.community_id = ""
+		if Game.menu_page == "bulletin":
+			hud.departures.page = ""
+			_open_bulletin.call_deferred()
 		if Game.menu_page == "campaign":
 			hud.departures.page = ""
 			campaign.select_city()
@@ -142,6 +148,7 @@ func _ready() -> void:
 			Game.intro_played = true
 			hud.start_startup_intro()
 		match _open_arg:
+			"bulletin": _open_bulletin()
 			"campaign": campaign.select_city()
 			"daily": _open_daily_leaderboard()
 			"hall": _open_map_hall()
@@ -361,6 +368,8 @@ func _resolve_run() -> void:
 
 
 func _best_for_mode() -> int:
+	if Game.config.is_challenge():
+		return _event_best
 	if Save == null or Game.config.is_campaign() or Game.is_tutorial() or Game.is_puzzle() or Game.config.is_sandbox():
 		return 0
 	if Game.is_daily():
@@ -521,6 +530,12 @@ func _record_run_result() -> void:
 	if _result_recorded or simulation == null or Save == null or Game.config.is_campaign() or Game.is_tutorial() or Game.is_puzzle() or Game.config.is_sandbox():
 		return
 	_result_recorded = true
+	if Game.config.is_challenge():
+		if simulation.is_over:
+			var score := simulation.delivered
+			_event_best = maxi(score,_event_best)
+			hud.event_write_failed = not Dispatch.record(Game.config.event.id,score)
+		return
 	_check_achievements(true)
 	var score := Game.score_value(simulation)
 	var evidence := preload("res://data/score_audit.gd").result(simulation, Game.config, Game.city, Game.run_seed, Game.daily_date, score)
@@ -536,6 +551,9 @@ func _record_run_result() -> void:
 
 
 func _restart(same_seed := false) -> void:
+	if Game.config.is_challenge():
+		_back_to_menu(false, true)
+		return
 	if Game.config.is_campaign():
 		campaign.show()
 		hud.campaign.confirm = simulation.story.phase
@@ -564,12 +582,14 @@ func _cancel_unfinished_edit() -> void:
 			simulation.edit_in_progress = false
 
 
-func _back_to_menu(already_saved := false) -> void:
+func _back_to_menu(already_saved := false, reopen_bulletin := false) -> void:
 	_cancel_unfinished_edit()
 	if not already_saved and _can_save() and not _save_game("auto"):
 		Game.menu_notice = Loc.t("自动保存失败，已保留上次存档。", "Autosave failed. The previous save is intact.")
 	_record_run_result()
 	Game.menu_page = "campaign" if Game.config.is_campaign() else "workshop" if Game.config.is_workshop() else "puzzles" if Game.is_puzzle() else ""
+	if reopen_bulletin:
+		Game.menu_page = "bulletin"
 	if Game.community_id != "":
 		Game.menu_page = "community"
 	if Game.is_puzzle():
@@ -693,7 +713,25 @@ func _open_atlas() -> void:
 	hud.atlas.open(hud.game_over)
 
 
+func _open_bulletin() -> void:
+	gestures.cancel()
+	_cancel_unfinished_edit()
+	hud.account_surface = bulletin.board
+	bulletin.open()
+
+
+func _enter_event(item: Dictionary) -> void:
+	if not hud.mode_menu:
+		return
+	Game.pending_config = RunConfig.challenge(item)
+	Game.pending_mode = -1
+	Game.pending_seed = 0
+	Game.resume_data = {}
+	get_tree().reload_current_scene()
+
+
 func _open_account() -> void:
+	hud.account_surface = account.board
 	gestures.cancel()
 	_cancel_unfinished_edit()
 	account.open()
@@ -701,6 +739,9 @@ func _open_account() -> void:
 
 func _input(event: InputEvent) -> void:
 	if hud == null:
+		return
+	if bulletin.visible:
+		bulletin.handle(event)
 		return
 	if account.visible:
 		account.handle(event)
@@ -1026,7 +1067,7 @@ func _sandbox_input(event: InputEvent) -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if account.visible:
+	if account.visible or bulletin.visible:
 		get_viewport().set_input_as_handled()
 		return
 	if hud != null and hud.community.active:
@@ -1249,6 +1290,7 @@ func _handle_mode_menu_input(event: InputEvent) -> void:
 					if menu.page == "":
 						menu.switch_to("setup")
 					action = "prev" if event.keycode == KEY_LEFT else "next"
+				KEY_B: action = "bulletin"
 				KEY_C: action = "campaign"
 				KEY_W: action = "community"
 				KEY_P: action = "puzzles"
@@ -1271,6 +1313,7 @@ func _menu_action(action: String) -> void:
 		return
 	match action:
 		"account": _open_account()
+		"bulletin": _open_bulletin()
 		"campaign": campaign.select_city()
 		"community": hud.community.open()
 		"guide": hud.handbook.open()
@@ -1547,7 +1590,7 @@ func _request_exit(restart := false) -> void:
 		_restart() # 战役本身会询问是否回到阶段起点。
 		return
 	hud.exit_from_settings = from_settings
-	hud.restart_prompt = restart and not Game.is_daily()
+	hud.restart_prompt = restart and not Game.is_daily() and not Game.config.is_challenge()
 	hud.leave_prompt = true
 	hud.leave_saves = not restart and _can_save()
 	hud.dialogs.focus_key = "stay"
@@ -1786,7 +1829,10 @@ func _on_game_over(_station: Station) -> void:
 	_cancel_unfinished_edit()
 	_record_build()
 	Game.paused = true
-	Audio.play("gameover")
+	if Game.config.is_challenge() and simulation.delivered >= simulation.challenge_target:
+		Audio.play("upgrade")
+	else:
+		Audio.play("gameover")
 	hud.failure = ServiceReport.inspect(simulation, _station) if _station != null else {}
 	var score := Game.score_value(simulation)
 	_record_run_result()
@@ -1979,6 +2025,9 @@ func _build_ui() -> void:
 	ui.add_child(hud)
 	account.name = "Account"
 	ui.add_child(account)
+	bulletin.name = "DispatchBoard"
+	ui.add_child(bulletin)
+	bulletin.join_requested.connect(_enter_event)
 	hud.account_surface = account.board
 	hud.setup(network, level)
 	hud.controls.editor = editor
@@ -2018,6 +2067,10 @@ func _start_session() -> void:
 	if _pose == "night":
 		level.start_hour = 19.0
 	simulation = Simulation.new(network, level, Game.rng)
+	if Game.config.is_challenge():
+		simulation.challenge_limit = Game.config.event.seconds
+		simulation.challenge_target = Game.config.event.target
+		_event_best = Dispatch.best(Game.config.event.id)
 	_schedule_save()
 	simulation.milestones.enabled = not Game.config.is_special() and not Game.city.is_custom \
 		and not _demo and _smoke_ticks < 0 and _shot_path.is_empty() and _pose.is_empty()

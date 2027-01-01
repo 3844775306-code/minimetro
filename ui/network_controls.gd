@@ -321,6 +321,8 @@ func _summary(sim: Simulation) -> void:
 	if not _stack and not h.tutorial_active:
 		h.draw_line(Vector2(462, 32), Vector2(462, 90), Color(LIGHT, 0.29), 2.0)
 		var caption := Loc.t("第 %d 周   %s", "W%d   %s") % [sim.week_index, sim.weekday_name()]
+		if sim.challenge_limit > 0:
+			caption = Loc.t("城市挑战","Challenge")
 		if custom:
 			caption = Loc.t("全网候车  %d", "Waiting  %d") % sim.network.total_waiting()
 		face(caption, Rect2(501, 12, 275, 98), 30, dim, false)
@@ -336,7 +338,10 @@ func _summary(sim: Simulation) -> void:
 			Loc.t("送达  %d", "Trips  %d") % sim.delivered,
 			Loc.t("车站  %d", "Stops  %d") % n,
 		]
-		if sim.level.sandbox:
+		if sim.challenge_limit > 0:
+			fields = [Loc.t("送达 %d/%d", "Trips %d/%d") % [sim.delivered,sim.challenge_target],
+				Loc.t("剩余 %s", "Left %s") % time_string(sim.challenge_limit - sim.elapsed)]
+		elif sim.level.sandbox:
 			fields.append(Loc.t("%d 人 / 分", "%d / min") % sim.level.sandbox_flow)
 		elif h.endless_mode:
 			fields.append(rate_text(h.throughput, sim.is_development()))
@@ -345,11 +350,11 @@ func _summary(sim: Simulation) -> void:
 		elif sim.level.urban:
 			fields.append(sim.stage_name())
 		if _stack:
-			fields.push_front(Loc.t("第 %d 周", "Week %d") % sim.week_index)
+			fields.push_front(Loc.t("城市挑战","Challenge") if sim.challenge_limit > 0 else Loc.t("第 %d 周", "Week %d") % sim.week_index)
 			rule(37, 127, vp.x - 37, DEEP)
 		var slot: float = span / fields.size()
 		for i in fields.size():
-			face(fields[i], Rect2(left + i * slot, y, slot - 22, 98), 39 if _stack else 30, BRIGHT if i == fields.size() - 1 and h.endless_mode else WHITE)
+			face(fields[i], Rect2(left + i * slot, y, slot - 22, 98), 39 if _stack else 30, BRIGHT if i == fields.size() - 1 and (h.endless_mode or sim.challenge_limit > 0) else WHITE)
 	var clock_box := Rect2(pause_x, 15, 266, 96)
 	h._pause_rect = clock_box
 	hits["pause"] = clock_box

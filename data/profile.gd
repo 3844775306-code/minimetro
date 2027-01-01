@@ -5,7 +5,7 @@ extends RefCounted
 
 ## 无版本字段的旧档按第 0 版读取。保留来源版本，防止旧程序改写新格式。
 const VERSION := 2
-const RELEASE := "1.1.0"
+const RELEASE := "1.2.0"
 const INTERVALS := [30, 60, 120]
 const FONT_SCALES := [1.0, 1.12, 1.24]
 const DEFAULT_SETTINGS := {

@@ -1,4 +1,4 @@
-# 织轨 Railweft · 1.1.0 媒体资料
+# 织轨 Railweft · 1.2.0 媒体资料
 
 **穿山越江，送每个人回家。**
 
@@ -6,13 +6,14 @@
 
 **Railweft** is a metro planning game for Windows, Android and the web. Build across rivers and through ridges, run trains against the clock and share puzzles of your own. Start with six stops and a single bridge. Where would you put it?
 
-大厅和邮箱截图来自 1.1.0 正式版，其余实机画面来自 1.1 候选版。72 秒预告片录制于 1.1.0-rc.1，部分字体和菜单与正式版略有不同。
+大厅截图来自 1.2.0 正式版，邮箱截图来自 1.1.0 正式版，其余实机画面来自 1.1 候选版。72 秒预告片录制于 1.1.0-rc.1，部分字体和菜单与正式版略有不同。
 
-[在线游玩 / Play 1.1](https://3844775306-code.github.io/minimetro/) · [下载 / Download](https://github.com/3844775306-code/minimetro/releases/tag/v1.1.0) · [预告片 / Launch trailer](https://3844775306-code.github.io/minimetro/trailer.mp4)
+[在线游玩 / Play 1.2](https://3844775306-code.github.io/minimetro/) · [下载 / Download](https://github.com/3844775306-code/minimetro/releases/tag/v1.2.0) · [预告片 / Launch trailer](https://3844775306-code.github.io/minimetro/trailer.mp4)
 
 ## 作品信息
 
-- 中文名为「织轨」，英文拼写为 **Railweft**。版本 1.1.0，简体中文 / English，单人策略与解谜。
+- 中文名为「织轨」，英文拼写为 **Railweft**。版本 1.2.0，简体中文 / English，单人策略与解谜。
+- 大厅可查看限时挑战。活动采用固定城市和开局种子，成绩只保存在本机。
 - 12 座城市，每城 3 段战役。12 道限时调度解谜，24 项三星成就与城市挑战。
 - Windows x64 独立程序、Android 7.0 及以上安装包、WebGL 2 浏览器版。默认使用设备本地存档。可选邮箱绑定，手动合并跨设备游戏纪录。
 

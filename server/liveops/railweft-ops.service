@@ -1,0 +1,42 @@
+[Unit]
+Description=Railweft private timetable console and read-only dispatch feed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=railweft-ops
+RuntimeDirectory=railweft-ops
+RuntimeDirectoryMode=0700
+StateDirectoryMode=0700
+WorkingDirectory=/opt/railweft/ops/current
+Environment=PYTHONPATH=/opt/railweft/ops/current/waitress-3.0.2-py3-none-any.whl
+ExecStart=/usr/bin/python3 -Bs /opt/railweft/ops/current/server/liveops/service.py
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+CPUQuota=40%
+MemoryMax=256M
+TasksMax=24
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

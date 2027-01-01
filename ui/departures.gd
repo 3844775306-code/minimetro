@@ -143,7 +143,18 @@ func _home() -> void:
 	h.draw_rect(Rect2(corner.x, bottom - foot, size.x, foot), INK)
 	_footer(area, foot)
 	_account_entry(area, tall)
+	_board_entry(area, tall)
 	finish_region()
+
+
+func _board_entry(area: Rect2, tall: bool) -> void:
+	var box := Rect2(area.end.x - 308, area.position.y + 156, 269, 94) if tall else Rect2(area.end.x - 1006, area.end.y - 117, 310, 99)
+	hits["bulletin"] = box
+	var hot := box.has_point(mouse) or focus_key == "bulletin"
+	var dark := not tall or hot
+	fill(box, (TEAL if hot else DEEP) if dark else WHITE, 50, BRIGHT if dark else Color(INK,0.23), 2)
+	glyph("flag", box.position + Vector2(56,box.size.y * 0.5), 46, BRIGHT if dark else TEAL)
+	mid(Loc.t("调度公告","Dispatch"), box.grow_individual(-85,0,-21,0), 32 if tall else 35, WHITE if dark else INK)
 
 
 func _account_entry(area: Rect2, tall: bool) -> void:

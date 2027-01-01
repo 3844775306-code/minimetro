@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>织轨 · 运营调度台</title>
+  <link rel="icon" href="/brand.svg">
+  <link rel="stylesheet" href="/console.css">
+  <script defer src="/console.js"></script>
+</head>
+<body>
+  <svg aria-hidden="true" class="sprites" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+    <symbol id="chart" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-6m6 6V4m6 12v-4"/></symbol>
+    <symbol id="map" viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/></symbol>
+    <symbol id="mail" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m3 6 9 7 9-7"/></symbol>
+    <symbol id="flag" viewBox="0 0 24 24"><path d="M5 22V3m0 1c6-5 8 5 15 0v10c-7 5-9-5-15 0"/></symbol>
+    <symbol id="adjust" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h10m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
+    <symbol id="hist" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-5v6l4 2"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 15-3l2 3m0-6v6h-6M20 14a8 8 0 0 1-15 2l-2-3m0 6v-6h6"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="train" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="16" rx="4"/><path d="M5 11h14M5 6h14M8 18l-3 4m11-4 3 4m-10-8h.5m5 0h.5"/></symbol>
+    <symbol id="signal" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 18 0m-15 0a6 6 0 0 1 12 0m-9 0a3 3 0 0 1 6 0m-3 1v8M7 21h10"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M4 3h12l5 5v13H3V3zm3 0v6h9V3M7 21v-7h10v7"/></symbol>
+  </svg>
+  <main id="entry">
+    <div class="ticket">
+      <section class="poster">
+        <div class="poster-copy">
+          <span class="eyebrow"><svg><use href="#train"/></svg> RAILWEFT &nbsp; / &nbsp; OPERATIONS</span>
+          <h1>运营调度台</h1>
+          <div class="stops" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </section>
+      <div class="gate">
+        <img class="brand" src="/brand.svg" alt="织轨 Railweft">
+        <form id="login" autocomplete="off">
+          <h2>管理员登录</h2>
+          <p class="sub">使用本机启动器已复制的登录码连接。</p>
+          <label for="pass">一次性登录码</label>
+          <div class="password"><svg><use href="#lock"/></svg>
+            <input id="pass" type="password" autocomplete="off" maxlength="43" spellcheck="false" required autofocus placeholder="按 Ctrl + V 粘贴">
+          </div>
+          <p id="loginError" role="alert"></p>
+          <button type="submit" class="primary">进入调度台 <svg><use href="#arrow"/></svg></button>
+        </form>
+        <p class="footnote"><i class="light"></i> 私有通道 <span>·</span> 登录码 2 分钟内有效</p>
+      </div>
+    </div>
+  </main>
+
+  <div id="console" hidden>
+    <aside>
+      <div class="wordmark"><b></b><div>织轨 <small>RAILWEFT</small></div></div>
+      <nav aria-label="调度台">
+        <span>运行数据</span>
+        <button data-view="overview"><svg><use href="#chart"/></svg>数据总览</button>
+        <button data-view="maps"><svg><use href="#map"/></svg>城市与解谜</button>
+        <span>内容调度</span>
+        <button data-view="notice"><svg><use href="#mail"/></svg>调度公告</button>
+        <button data-view="event"><svg><use href="#flag"/></svg>城市挑战</button>
+        <button data-view="release"><svg><use href="#adjust"/></svg>投放与发布<i id="draftDot" hidden></i></button>
+        <button data-view="history"><svg><use href="#hist"/></svg>发布历史</button>
+      </nav>
+      <div class="session">
+        <span><i class="light"></i> 私有连接 <b id="time"></b></span>
+        <button id="logout"><svg><use href="#exit"/></svg>退出调度台</button>
+      </div>
+    </aside>
+    <main id="work">
+      <header>
+        <div><div class="kicker" id="section"></div><h1 id="heading" tabindex="-1"></h1></div>
+        <div class="tools">
+          <button id="reload" class="quiet"><svg><use href="#refresh"/></svg>刷新</button>
+          <button id="draftState" data-goto="release"></button>
+        </div>
+      </header>
+      <div id="conflict" class="warning" role="alert" hidden>当前版本已更新。请先复制要保留的文字，再点「刷新」载入其他窗口的改动。</div>
+      <div id="reportIssue" class="warning" role="status" hidden></div>
+      <section id="page"></section>
+      <div id="editBar" hidden>
+        <span id="saveLabel"></span>
+        <button data-act="reset" class="quiet">还原输入</button>
+        <button data-act="save"><svg><use href="#save"/></svg>保存草稿</button>
+        <button data-act="review" class="primary">核对发布 <svg><use href="#arrow"/></svg></button>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialogTitle">
+    <form id="confirmForm">
+      <h2 id="dialogTitle"></h2>
+      <div id="question"></div>
+      <label id="reasonBox">操作说明<input id="reason" minlength="2" maxlength="100" placeholder="记入私有发布历史，玩家不可见" autocomplete="off"></label>
+      <p id="formError" role="alert"></p>
+      <div class="row"><button type="button" id="cancel">取消</button><button id="proceed" type="submit" class="primary">确定</button></div>
+    </form>
+  </dialog>
+  <div id="toast" hidden role="status"></div>
+  <noscript>请开启 JavaScript 以使用私有调度台。</noscript>
+</body>
+</html>

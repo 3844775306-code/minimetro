@@ -31,6 +31,13 @@ static func pending_wave(m: DispatchPuzzles) -> int:
 
 
 func _headline(sim: Simulation, m: DispatchPuzzles) -> Array:
+	if sim.challenge_limit > 0:
+		var title := Loc.t("挑战达成","Target reached") if sim.delivered >= sim.challenge_target else Loc.t("目标未达成","Target missed")
+		var reason := Loc.t("车站过载","Stop overloaded") if sim.elapsed < sim.challenge_limit else Loc.t("时间到","Time up")
+		var detail := Loc.t("送达 %d 人，目标 %d 人。","Delivered %d of %d riders.") % [sim.delivered,sim.challenge_target]
+		if h.event_write_failed:
+			detail = Loc.t("无法写入本机成绩。","Could not save this score.")
+		return [title,reason + " · " + detail]
 	if m != null and m.won:
 		var note := Loc.t("提前 %.1f 秒达成全部目标。", "All goals reached with %.1f s left.") % maxf(0, float(m.spec.time) - sim.elapsed)
 		if m.id in DispatchPuzzles.IDS and m.stars < 3:
@@ -96,7 +103,7 @@ func result(size: Vector2) -> void:
 		_review_id = sim.get_instance_id()
 		review_wave = pending_wave(m)
 		focus_key = ""
-	var win := m != null and m.won
+	var win := (m != null and m.won) or (sim.challenge_limit > 0 and sim.delivered >= sim.challenge_target)
 	var label_a := Loc.t("返回工坊", "Workshop") if Game.config.is_workshop() else Loc.t("返回选关", "Puzzles") if m != null else Loc.t("返回大厅", "Lobby")
 	nav_back(Loc.t("调度复盘", "Review") if m != null else Loc.t("运营复盘", "Report"), 900 if tall else 2400, "menu", label_a)
 	var caption: String = h.map_name
@@ -104,6 +111,8 @@ func result(size: Vector2) -> void:
 		caption = m.title()
 		if m.id in DispatchPuzzles.IDS:
 			caption = Loc.t("第 %02d 关   /   ", "Puzzle %02d   /   ") % (DispatchPuzzles.IDS.find(m.id)+1) + caption
+	elif sim.challenge_limit > 0:
+		caption += Loc.t("    /    城市挑战","    /    Challenge")
 	elif not Game.is_daily():
 		caption += Loc.t("    /    种子 %d", "    /    Seed %d") % Game.run_seed
 	trailing(caption, r(446, 7, 420, 91) if tall else r(1270, 18, 1055, 103), 29 if tall else 34, MUTED)
@@ -136,7 +145,11 @@ func result(size: Vector2) -> void:
 func _checklist(sim: Simulation, box: Rect2) -> void:
 	var m := sim.mission
 	var rows := []
-	if m == null:
+	if sim.challenge_limit > 0:
+		rows = [[Loc.t("送达目标","Delivered"), "%d / %d" % [sim.delivered,sim.challenge_target],sim.delivered >= sim.challenge_target],
+			[Loc.t("活动最佳","Event best"), str(h.best_score),not h.event_write_failed],
+			[Loc.t("运营时长","Service time"),time_string(sim.elapsed),true]]
+	elif m == null:
 		rows = [[Game.config.metric_label(), str(h.final_score), true],
 			[Loc.t("最佳成绩", "Best"), str(maxi(h.best_score, h.final_score)), true],
 			[Loc.t("运营时长", "Service time"), time_string(floorf(sim.elapsed)), true]]
@@ -214,6 +227,10 @@ func _final_actions(sim: Simulation, tall: bool, bg: Rect2) -> void:
 	h.draw_rect(Rect2(bg.position.x, y, bg.size.x, bg.end.y-y), INK)
 	var replay := r(40, 1518, 380, 110) if tall else r(77, 1172, 470, 113)
 	tool_button("atlas", replay, "map", Loc.t("建设回放与导出", "Replay & export"), true, 31)
+	if sim.challenge_limit > 0:
+		var board := r(48,1650,804,115) if tall else r(1700,1169,618,118)
+		action_button("retry",board,Loc.t("查看活动","View challenge"),true,35)
+		return
 	if not h.game_over_can_restart:
 		mid(Loc.t("每日挑战每天一次", "One run per day"), r(103, 1648, 690, 108) if tall else r(1449, 1171, 850, 112), 34, LIGHT, false)
 		return

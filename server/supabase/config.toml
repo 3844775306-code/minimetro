@@ -1,3 +1,7 @@
 # Sessions belong to Railweft. Only the four entry actions are public.
 [functions.railweft-account]
 verify_jwt = false
+
+# Public read-only dispatch. The function checks the game reader key.
+[functions.railweft-dispatch]
+verify_jwt = false

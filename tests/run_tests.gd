@@ -26,6 +26,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_cloud.gd",
 	"res://tests/test_community.gd",
 	"res://tests/test_account.gd",
+	"res://tests/test_live_dispatch.gd",
 	"res://tests/test_fleet.gd",
 	"res://tests/test_stock.gd",
 	"res://tests/test_loops.gd",

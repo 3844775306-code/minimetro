@@ -2,7 +2,7 @@
 
 # 织轨 Railweft
 
-[**在线游玩**](https://3844775306-code.github.io/minimetro/play.html)　·　[Windows x64](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-windows-x64.exe)　·　[Android APK](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-android.apk)　·　[72 秒预告片](https://3844775306-code.github.io/minimetro/trailer.mp4)　·　[English](#railweft-in-english)
+[**在线游玩**](https://3844775306-code.github.io/minimetro/play.html)　·　[Windows x64](https://github.com/3844775306-code/minimetro/releases/download/v1.2.0/Railweft-1.2.0-windows-x64.exe)　·　[Android APK](https://github.com/3844775306-code/minimetro/releases/download/v1.2.0/Railweft-1.2.0-android.apk)　·　[72 秒预告片](https://3844775306-code.github.io/minimetro/trailer.mp4)　·　[English](#railweft-in-english)
 
 六座车站，一条河，只够造一座桥。**你会把哪两站连起来？**
 
@@ -12,7 +12,7 @@
 
 ## 从哪里开始
 
-**1.1.0 已发布。** 在蓝图里对比走向，排错了班次可以撤销，收到分享码可以先预览。三端使用同一套[中英文字体](art/fonts/README.md)，时钟和客流数字等宽排列。[图解操作](docs/interface.md) · [版本说明](docs/release.md)
+**1.2.0 新增调度公告。** 在大厅点「调度公告」或按 **B**，可以查看公告和限时城市挑战。活动开放时，每个人从同一座城市、同一组开局条件出发。目标是在时间用完或车站过载前送达指定人数。活动成绩只存在本机，不占每日挑战机会。[操作指南](docs/play.md#调度公告和限时挑战) · [版本说明](docs/release.md)
 
 **换设备时，想保留自己的纪录？** 在大厅点「绑定邮箱」，用邮件里的 6 位验证码设置游戏密码。先在旧设备点「合并进度」，再在新设备登录同一账号，也点一次「合并进度」。不用账号也能玩。
 
@@ -43,9 +43,9 @@
 ## 下载与存档
 
 - **网页版**支持 WebGL 2。[在浏览器启动](https://3844775306-code.github.io/minimetro/play.html)，首次加载后进度保存在当前浏览器。清除站点数据会影响存档。
-- **Windows** 直接运行 [单文件 EXE](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-windows-x64.exe)，无需另装 Godot。文件未做 Windows 代码签名，系统可能提示未知发布者。
-- **Android 7.0+** 安装[已签名 APK](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-android.apk)，支持横竖屏。单指布线，双指缩放和平移。可覆盖安装 1.0.0 正式版，Preview 体验版使用独立存档。
-- [1.1.0 正式发布页](https://github.com/3844775306-code/minimetro/releases/tag/v1.1.0)提供离线网页部署包、校验值和[媒体包](https://github.com/3844775306-code/minimetro/releases/download/v1.1.0/Railweft-1.1.0-press-kit.zip)。只在你点「合并进度」时同步常规成绩、成就、解谜与战役通关纪录。未完对局、每日挑战、设置和工坊作品留在本机。关卡和回放可以通过 `MT12.` 分享码交换。
+- **Windows** 直接运行 [单文件 EXE](https://github.com/3844775306-code/minimetro/releases/download/v1.2.0/Railweft-1.2.0-windows-x64.exe)，无需另装 Godot。文件未做 Windows 代码签名，系统可能提示未知发布者。
+- **Android 7.0+** 安装[已签名 APK](https://github.com/3844775306-code/minimetro/releases/download/v1.2.0/Railweft-1.2.0-android.apk)，支持横竖屏。单指布线，双指缩放和平移。可覆盖安装 1.0.0 和 1.1.0 正式版，Preview 体验版使用独立存档。
+- [1.2.0 正式发布页](https://github.com/3844775306-code/minimetro/releases/tag/v1.2.0)提供离线网页部署包、校验值和[媒体包](https://github.com/3844775306-code/minimetro/releases/download/v1.2.0/Railweft-1.2.0-press-kit.zip)。只在你点「合并进度」时同步常规成绩、成就、解谜与战役通关纪录。未完对局、每日挑战、设置和工坊作品留在本机。关卡和回放可以通过 `MT12.` 分享码交换。
 
 ## 玩法指南
 
@@ -63,14 +63,17 @@ $godot = 'godot'
 & $godot --path .
 ```
 
-- [1.1.0 构建与测试](docs/release.md) · [界面测试记录](docs/interface-validation.md) · [验证脚本](tests/verify_release.ps1) · [三端导出脚本](tools/export_release.ps1)
+- [1.2.0 构建与测试](docs/release.md) · [界面测试记录](docs/interface-validation.md) · [验证脚本](tests/verify_release.ps1) · [三端导出脚本](tools/export_release.ps1)
+- [运营调度台](docs/liveops.md) · [发布服务与隔离验证](server/liveops/README.md) · [中英文字体](art/fonts/README.md)
 - [账号服务与隔离测试](server/README.md) · [可选社区服务](cloud/SUPABASE.md) · [第三方许可](art/THIRD_PARTY_NOTICES.txt) · [宣传资料与截图说明](docs/press/README.md)
 
 ## Railweft in English
 
-[Play in English](https://3844775306-code.github.io/minimetro/play.html?lang=en) · [Watch the trailer](https://3844775306-code.github.io/minimetro/trailer.mp4) · [Get the desktop or Android build](https://github.com/3844775306-code/minimetro/releases/tag/v1.1.0)
+[Play in English](https://3844775306-code.github.io/minimetro/play.html?lang=en) · [Watch the trailer](https://3844775306-code.github.io/minimetro/trailer.mp4) · [Get the desktop or Android build](https://github.com/3844775306-code/minimetro/releases/tag/v1.2.0)
 
 Six stops. One bridge. Which two stops would you connect? Plan a metro through mountains, rivers and growing neighborhoods. Keep a network running across three eras, solve 12 timed dispatch puzzles, or design a challenge and share it with a friend. English is available in Settings.
+
+**New in 1.2.0** — Open **Dispatch** in the lobby or press **B** to check for news and limited-time challenges. Each challenge has a fixed city, seed, timer and delivery target. Event scores stay on your device. You can play offline when there is no event.
 
 **Changing devices?** Choose **Link email** on your original device. Verify the code, set a game password and select **Merge records**. Sign in on your next device and merge again. This keeps the higher scores, best times, medals and cleared campaign stages. Runs, creations, daily challenges and settings stay on each device. You can play offline without an account. [Account and privacy guide](docs/account.md#account-and-privacy)
 

@@ -2,7 +2,7 @@ extends "res://ui/transit_panel.gd"
 ## 可随时退出的图解。演示只改变这张示意图，不向正在玩的路网写入任何内容。
 const Medals := preload("res://sim/milestones.gd")
 const NEWS := 5
-const LINKS := ["tutorial", "workshop", "puzzles", "campaign", "community", "campaign"]
+const LINKS := ["tutorial", "workshop", "puzzles", "campaign", "community", "bulletin"]
 var active := false
 var page := 0
 var alternate := false
@@ -132,8 +132,8 @@ func _lesson() -> Array:
 	return [Loc.t("织轨  ·  版本 ", "Railweft  ·  Version ") + Profile.RELEASE,
 		Loc.t("24 项成就，72 颗星", "24 goals, 72 stars"), Loc.t("在大厅点成就手册或按 A。每项有三个目标，例如百人同行要在一局中送达 100、500 和 1000 人。", "Press A on the home screen. Each goal has three tiers. For Full house, deliver 100, 500 and 1,000 riders in one run."),
 		Loc.t("绑定邮箱，带走纪录", "Keep your records"), Loc.t("在大厅绑定邮箱，点合并进度。换设备登录后再合并一次，保留高分和更快的解谜用时。对局与作品留在本机。", "Link an email in the lobby and merge records. Sign in on your next device and merge again. Keep higher scores and faster times. Runs and creations stay local."),
-		Loc.t("看清每一次变化", "Read the numbers at a glance"), Loc.t("时钟、客流和车站编号使用等宽数字。打开设置里的显示选项，可在三档字号中选择。", "Time, rider counts and stop numbers use aligned digits. Choose one of three text sizes under Settings, then Display."),
-		Loc.t("再送达 400 人", "Deliver 400 more"), Loc.t("再送达 500 人", "Deliver 500 more"), Loc.t("体验城市战役", "Try a campaign")]
+		Loc.t("调度公告和限时挑战", "News and city challenges"), Loc.t("点大厅的调度公告或按 B 联网查看。有活动时，在指定城市内限时送达乘客。成绩只保存在本机。", "Open Dispatch in the lobby or press B to check for news. When a challenge is live, meet the city’s target before time runs out. Scores stay local."),
+		Loc.t("再送达 400 人", "Deliver 400 more"), Loc.t("再送达 500 人", "Deliver 500 more"), Loc.t("查看调度公告", "Open Dispatch")]
 
 
 func draw(size: Vector2) -> void:
