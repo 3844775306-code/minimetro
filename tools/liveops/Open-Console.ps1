@@ -16,6 +16,8 @@ $remote = '/usr/bin/python3 -Bs /opt/railweft/ops/current/server/liveops/connect
 $code = $null
 $copied = $false
 $proc = $null
+$helper = $null
+. (Join-Path $PSScriptRoot 'Login-Code.ps1')
 
 function Find-RailweftPort([int]$Preferred) {
     foreach ($candidate in @($Preferred, 0)) {
@@ -35,15 +37,6 @@ function Assert-RailweftChannel {
     if ($proc.HasExited -or $owner.Count -ne 1 -or $owner[0].OwningProcess -ne $proc.Id) {
         throw '管理通道没有就绪，请关闭此窗口后重新启动。'
     }
-}
-
-function Clear-RailweftClipboard {
-    try {
-        if ($copied -and $code -and [Windows.Forms.Clipboard]::GetText() -ceq $code) {
-            [Windows.Forms.Clipboard]::Clear()
-        }
-        return $true
-    } catch { return $false }
 }
 
 function Invoke-RailweftCheck([string]$MethodName, [hashtable]$Body, [int]$Expected = 200) {
@@ -104,6 +97,7 @@ try {
     }
     $code = $line.Result
     $line = $null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $url = "http://127.0.0.1:$port"
     Assert-RailweftChannel
     Write-Host "本次管理地址 $url"
@@ -111,30 +105,49 @@ try {
         Test-RailweftAccess
     } else {
         Add-Type -AssemblyName System.Windows.Forms
-        $data = [Windows.Forms.DataObject]::new()
-        $data.SetText($code)
-        foreach ($format in 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
-            $data.SetData($format, [IO.MemoryStream]::new([byte[]]@(0,0,0,0)))
+        Add-Type -AssemblyName System.Drawing
+        $copied = Copy-RailweftCode $code
+        Assert-RailweftChannel
+        try { Start-Process -FilePath $url -WindowStyle Normal }
+        catch { Write-Warning '请在浏览器中手动打开上方的本次管理地址。' }
+        if ($copied) {
+            Write-Host '在「一次性登录码」中按 Ctrl+V，点击「进入调度台」。60 秒后尝试清除剪贴板里的登录码。'
+        } else {
+            Write-Host '剪贴板不可用，连接仍在。请用备用窗口把登录码拖到本次管理页的登录码框。'
+            $helper = New-RailweftCodeWindow $code $port
+            $helper.Show()
         }
-        [Windows.Forms.Clipboard]::SetDataObject($data, $true, 5, 100)
-        $data = $null
-        $copied = $true
-        Start-Process -FilePath $url -WindowStyle Normal
-        Write-Host '在「一次性登录码」中按 Ctrl+V，点击「进入调度台」。60 秒后清除剪贴板里的登录码。'
+        Write-Host '无法粘贴时，在此窗口按 R 打开备用窗口。登录码两分钟内有效。'
         Write-Host '操作期间请保留此窗口。按回车或在网页退出，均可结束连接。'
-        $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!$proc.HasExited -and $timer.Elapsed.TotalSeconds -lt 7320) {
-            if (![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Enter') { break }
-            if ($copied -and $timer.Elapsed.TotalSeconds -ge 60 -and (Clear-RailweftClipboard)) {
+            # Delayed clipboard rendering and the optional modeless window both need an STA message pump.
+            [Windows.Forms.Application]::DoEvents()
+            if (![Console]::IsInputRedirected -and [Console]::KeyAvailable) {
+                $pressed = [Console]::ReadKey($true).Key
+                if ($pressed -eq 'Enter') { break }
+                if ($pressed -eq 'R' -and $code -and $timer.Elapsed.TotalSeconds -lt 120) {
+                    Assert-RailweftChannel
+                    if (!$helper -or $helper.IsDisposed) { $helper = New-RailweftCodeWindow $code $port }
+                    $helper.Show()
+                    $helper.Activate()
+                }
+            }
+            if ($copied -and $timer.Elapsed.TotalSeconds -ge 60 -and (Clear-RailweftClipboard $code)) {
+                $copied = $false
+            }
+            if ($code -and $timer.Elapsed.TotalSeconds -ge 120) {
+                if ($helper) { $helper.Dispose(); $helper = $null }
+                if ($copied) { Write-Warning '剪贴板正忙，请手动清除已过期的登录码。' }
                 $copied = $false
                 $code = $null
             }
-            Start-Sleep -Milliseconds 200
+            Start-Sleep -Milliseconds 50
         }
         Write-Host '调度台已关闭。再次使用请重新打开启动器。'
     }
 } finally {
-    if ($copied -and !(Clear-RailweftClipboard)) {Write-Warning '剪贴板正忙，请手动清除一次性登录码。'}
+    if ($helper) { $helper.Dispose() }
+    if ($copied -and !(Clear-RailweftClipboard $code)) {Write-Warning '剪贴板正忙，请手动清除一次性登录码。'}
     $code = $null
     if ($proc) {
         try {
